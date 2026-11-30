@@ -136,8 +136,11 @@ type connectionOut struct {
 	// TypeConflict is set when this connection also carries community-class
 	// labels whose risk type disagrees with the scored one; CommunityTypes lists
 	// those types. The community labels are kept for transparency but never score.
-	TypeConflict     bool     `json:"type_conflict,omitempty"`
-	CommunityTypes   []string `json:"community_types,omitempty"`
+	TypeConflict   bool     `json:"type_conflict,omitempty"`
+	CommunityTypes []string `json:"community_types,omitempty"`
+	// GuardedLabels lists the label values the exchange guard kept out of the
+	// score on this connection's addresses. They are shown, never scored.
+	GuardedLabels    []string `json:"guarded_labels,omitempty"`
 	LabelValue       string   `json:"label_value"`
 	LabelSource      string   `json:"label_source"`
 	LabelSourceClass string   `json:"label_source_class"`
@@ -939,6 +942,11 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		}
 		if at.TypeConflict {
 			conn.TypeConflict = true
+		}
+		for _, g := range cl.Guarded {
+			if !slices.Contains(conn.GuardedLabels, g.Value) {
+				conn.GuardedLabels = append(conn.GuardedLabels, g.Value)
+			}
 		}
 		if !slices.Contains(conn.Addresses, addr) {
 			conn.Addresses = append(conn.Addresses, addr)

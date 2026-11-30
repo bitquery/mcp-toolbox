@@ -168,6 +168,62 @@ type MethodConfig struct {
 	Thresholds   Thresholds                    `yaml:"thresholds"`
 	AssetUSD     map[string]map[string]float64 `yaml:"assetUsd"`
 	CoverageTier map[string]string             `yaml:"coverageTier"`
+	// ExchangeGuard keeps an outside provider's risk label on an exchange's own
+	// address out of the score. Omitted, nothing is guarded.
+	ExchangeGuard *ExchangeGuardConfig `yaml:"exchangeGuard"`
+}
+
+// ExchangeGuardConfig is the exchangeGuard block. On an address that carries a
+// typed row of one of HolderTypes (the exchange types), a typed row whose
+// label_type is in LabelTypes and whose source matches one of Sources (RE2) is
+// treated as evidence only: printed, never scored, never a floor, never a
+// branch stop. The label then says something about a customer of the exchange,
+// not about the exchange. Two things are never guarded, whatever the block
+// says: a row whose entity type is in thresholds.direct_sanctions_types, and a
+// row of a holder type itself.
+type ExchangeGuardConfig struct {
+	HolderTypes []string `yaml:"holderTypes"`
+	LabelTypes  []string `yaml:"labelTypes"`
+	Sources     []string `yaml:"sources"`
+}
+
+// compiledGuard is the compiled exchangeGuard block.
+type compiledGuard struct {
+	holder     map[string]bool
+	labelTypes map[string]bool
+	sources    []*regexp.Regexp
+}
+
+// compileGuard checks and compiles the exchangeGuard block; nil when absent.
+func (m *method) compileGuard(g *ExchangeGuardConfig) (*compiledGuard, error) {
+	if g == nil {
+		return nil, nil
+	}
+	if len(g.HolderTypes) == 0 || len(g.LabelTypes) == 0 || len(g.Sources) == 0 {
+		return nil, fmt.Errorf("exchangeGuard needs holderTypes, labelTypes and sources")
+	}
+	cg := &compiledGuard{holder: map[string]bool{}, labelTypes: map[string]bool{}}
+	for _, t := range g.HolderTypes {
+		if _, ok := m.profile[t]; !ok {
+			return nil, fmt.Errorf("exchangeGuard.holderTypes: %q is not in the profile", t)
+		}
+		if slices.Contains(m.th.DirectSanctionsTypes, t) {
+			return nil, fmt.Errorf("exchangeGuard.holderTypes: %q is a direct sanctions type", t)
+		}
+		cg.holder[t] = true
+	}
+	for _, lt := range g.LabelTypes {
+		if m.attributeOnly[lt] {
+			return nil, fmt.Errorf("exchangeGuard.labelTypes: %q is attribute-only", lt)
+		}
+		cg.labelTypes[lt] = true
+	}
+	res, err := compileAll("exchangeGuard.sources", g.Sources)
+	if err != nil {
+		return nil, err
+	}
+	cg.sources = res
+	return cg, nil
 }
 
 // typeWeight is one entity type of the profile.
@@ -210,6 +266,7 @@ type method struct {
 	sources            []compiledSource
 	sourcePref         []string
 	classRank          []string
+	guard              *compiledGuard
 	th                 Thresholds
 	assetUSD           map[string]map[string]float64
 	coverage           map[string]string
@@ -321,6 +378,11 @@ func compileMethod(mc MethodConfig) (*method, error) {
 			return nil, fmt.Errorf("thresholds.direct_sanctions_types: %q is not in the profile", t)
 		}
 	}
+	guard, err := m.compileGuard(mc.ExchangeGuard)
+	if err != nil {
+		return nil, err
+	}
+	m.guard = guard
 	for chain, assets := range m.assetUSD {
 		for asset, usd := range assets {
 			if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {

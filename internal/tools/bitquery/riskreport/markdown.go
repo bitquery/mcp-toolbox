@@ -215,6 +215,9 @@ func markdownReport(rep *reportOut) string {
 			if len(c.CommunityTypes) > 0 {
 				tag += fmt.Sprintf(" [community reports: %s — not scored]", strings.Join(c.CommunityTypes, ", "))
 			}
+			if len(c.GuardedLabels) > 0 {
+				tag += fmt.Sprintf(" [labels on an exchange address: %s — not scored]", strings.Join(c.GuardedLabels, ", "))
+			}
 			fmt.Fprintf(&b, "- %s (%s)%s: received %s%s, sent %s%s\n",
 				c.Entity, c.EntityType, tag, c.Received, hopsNote(c.ReceivedHops), c.Sent, hopsNote(c.SentHops))
 		}

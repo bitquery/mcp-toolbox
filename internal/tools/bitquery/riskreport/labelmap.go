@@ -22,6 +22,7 @@ package riskreport
 // profile).
 
 import (
+	"regexp"
 	"slices"
 	"sort"
 )
@@ -50,6 +51,9 @@ type addressLabels struct {
 	// Unmapped label types: in neither labelMap nor attributeOnly. They are
 	// treated as evidence and counted in the report's parameters.
 	Unmapped []string
+	// Guarded are the rows the exchange guard turned from an entity type into
+	// evidence. They are in Evidence too; this list is what a connection shows.
+	Guarded []labelRow
 }
 
 // classify applies the label map to one address's rows.
@@ -73,7 +77,40 @@ func (m *method) classify(chain string, rows []labelRow) addressLabels {
 			out.Types = append(out.Types, typedLabel{Type: rule.typ, Subtype: rule.subtype, Row: r})
 		}
 	}
-	return out
+	return m.applyExchangeGuard(out)
+}
+
+// applyExchangeGuard turns the guarded typed rows of an exchange's address into
+// evidence (exchangeGuard in the configuration; a no-op without it). It runs
+// inside classify, so every reader of Types - the attribution, the direct
+// floor, the flags and the search's branch stop - sees the same thing an
+// evidence_only rule would have given. A row of a direct sanctions type and a
+// row of a holder type are never guarded.
+func (m *method) applyExchangeGuard(a addressLabels) addressLabels {
+	g := m.guard
+	if g == nil || !slices.ContainsFunc(a.Types, func(l typedLabel) bool { return g.holder[l.Type] }) {
+		return a
+	}
+	kept := make([]typedLabel, 0, len(a.Types))
+	for _, l := range a.Types {
+		if g.guards(l) && !g.holder[l.Type] && !slices.Contains(m.th.DirectSanctionsTypes, l.Type) {
+			a.Evidence = append(a.Evidence, l.Row)
+			a.Guarded = append(a.Guarded, l.Row)
+			continue
+		}
+		kept = append(kept, l)
+	}
+	a.Types = kept
+	return a
+}
+
+// guards reports whether a typed row is one the block names: its label type is
+// listed and its source matches one of the patterns.
+func (g *compiledGuard) guards(l typedLabel) bool {
+	if !g.labelTypes[l.Row.LabelType] {
+		return false
+	}
+	return slices.ContainsFunc(g.sources, func(re *regexp.Regexp) bool { return re.MatchString(l.Row.Source) })
 }
 
 // match returns the first labelMap rule that matches a label row.
