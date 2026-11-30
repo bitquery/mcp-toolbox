@@ -704,18 +704,18 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	// a USD bar in ETH's 18 decimals, not the report asset's decimals, so on a
 	// token report it needs the ETH native price — one cheap keyed lookup
 	// (cityHash64('')). On a native-ETH report that price is the one already read.
-	// native_dust_units stays the no-price fallback (ETH is effectively always priced).
+	// native_dust_units stays the no-price fallback (ETH is effectively always
+	// priced): without an ETH price there is no USD bar, whatever the token costs.
 	var nativeDustRaw *big.Int
 	if req.chain == "ethereum" {
 		ethPrice := price
 		if !asset.Native {
-			p, perr := ex.priceEth(ctx, ethNativeAsset(), req.w.Before)
-			if perr != nil {
-				if classifyLimit(ctx, perr) == stopLimit {
-					return nil, perr
-				}
-			} else if p > 0 {
-				ethPrice = p
+			var perr error
+			if ethPrice, perr = ex.priceEth(ctx, ethNativeAsset(), req.w.Before); classifyLimit(ctx, perr) == stopLimit {
+				return nil, perr
+			}
+			if ethPrice <= 0 {
+				rep.Params.Notes = append(rep.Params.Notes, fmt.Sprintf("no ETH price was available, so a native ETH transfer counts as dust only at %d wei or less", th.NativeDustUnits))
 			}
 		}
 		if ethPrice > 0 {
