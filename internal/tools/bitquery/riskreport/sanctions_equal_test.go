@@ -435,8 +435,9 @@ func TestSanctionsListEqualsLabel(t *testing.T) {
 }
 
 // TestSanctionsListSubjectEqualsLabel: the reported address on a list gives the
-// report it has with an ofac label of its own, and one flag more. The flag
-// shows in flags_status, and in the exposure line when nothing else was found.
+// report it has with an ofac label of its own, one flag and one term of the
+// score more. The flag shows in flags_status, and in the exposure line when
+// nothing else was found. The label does not set the term.
 func TestSanctionsListSubjectEqualsLabel(t *testing.T) {
 	for _, f := range []eqFixture{
 		{name: "tron, an unlabelled counterparty", chain: "tron", target: at5Target, src: func() sources.Source { return contactChain(plainSender) }},
@@ -466,6 +467,16 @@ func TestSanctionsListSubjectEqualsLabel(t *testing.T) {
 				t.Errorf("%d flags about the address itself, want 1: %v", self, list["flags"])
 			}
 			list["flags"] = flags
+			ls, as := list["score"].(map[string]any), label["score"].(map[string]any)
+			if _, ok := as["own_listing"]; ok || ls["own_listing"] != float64(100) || ls["value"] != float64(100) {
+				t.Errorf("the score of a listed address %v, of a labelled one %v", ls, as)
+			}
+			for _, out := range []map[string]any{list, label} {
+				for _, k := range []string{"value", "own_listing", "formula"} {
+					delete(out["score"].(map[string]any), k)
+				}
+				delete(out["at_a_glance"].(map[string]any), "score")
+			}
 			for _, out := range []map[string]any{list, label} {
 				delete(out["params"].(map[string]any)["flags_status"].(map[string]any), "direct_sanctions")
 				delete(out["at_a_glance"].(map[string]any)["flags_status"].(map[string]any), "direct_sanctions")

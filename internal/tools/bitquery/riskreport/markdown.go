@@ -133,7 +133,8 @@ func short(v string) string {
 // ownLabelLine is what the labels say about the reported address itself; "" when
 // they say nothing. It is printed beside the score and says it is not in it: the
 // score covers the funds the address received and sent, whatever the address is.
-func ownLabelLine(s *summaryOut) string {
+func ownLabelLine(rep *reportOut) string {
+	s := &rep.Summary
 	l := s.Labels
 	var parts []string
 	switch l.Owner {
@@ -160,7 +161,11 @@ func ownLabelLine(s *summaryOut) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return "Own label of the address (not part of the score, which covers the funds it received and sent): " + strings.Join(parts, "; ") + "."
+	scored := "not part of the score, which covers the funds it received and sent"
+	if rep.Score.OwnListing != nil {
+		scored = "only its sanctions listing, the next line, is part of the score; the rest covers the funds it received and sent"
+	}
+	return "Own label of the address (" + scored + "): " + strings.Join(parts, "; ") + "."
 }
 
 // markdownReport renders a report as a concise document.
@@ -185,9 +190,13 @@ func markdownReport(rep *reportOut) string {
 	emptyScored := len(sc.TopDrivers) == 0 && sc.DirectFloor == 0 &&
 		(rep.Exposure == noExposure || rep.Exposure == noExposureFlagged)
 	fmt.Fprintf(&b, "## Score: %.1f / 100 (%s)\n\n", sc.Value, band(sc.Value))
-	fmt.Fprintf(&b, "score = max(received %s, sent %s, direct_floor %.2f) = %.1f\n\n",
-		scorePart(sc.ReceivedScore), scorePart(sc.SentScore), sc.DirectFloor, sc.Value)
-	if own := ownLabelLine(&rep.Summary); own != "" {
+	ownTerm := ""
+	if sc.OwnListing != nil {
+		ownTerm = fmt.Sprintf(", own_listing %.2f", *sc.OwnListing)
+	}
+	fmt.Fprintf(&b, "score = max(received %s, sent %s, direct_floor %.2f%s) = %.1f\n\n",
+		scorePart(sc.ReceivedScore), scorePart(sc.SentScore), sc.DirectFloor, ownTerm, sc.Value)
+	if own := ownLabelLine(rep); own != "" {
 		fmt.Fprintf(&b, "%s\n\n", own)
 	}
 	if own := ownListLine(rep); own != "" {
@@ -205,6 +214,8 @@ func markdownReport(rep *reportOut) string {
 		}
 	case sc.DirectFloor > 0:
 		fmt.Fprintf(&b, "- none: the score is the direct floor (see above); no scored-flow shares apply\n")
+	case sc.OwnListing != nil && *sc.OwnListing > 0:
+		fmt.Fprintf(&b, "- none: the score is the address's own listing (see above); no scored-flow shares apply\n")
 	case emptyScored:
 		fmt.Fprintf(&b, "- none: %s\n", emptyFlowReason(rep))
 	default:

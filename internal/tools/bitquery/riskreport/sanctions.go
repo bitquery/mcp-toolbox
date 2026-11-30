@@ -24,10 +24,11 @@ package riskreport
 // labels treats it as it treats an ofac row: the attribution, the direct floor,
 // the flags, the same-entity rule and the search, at every hop. It does not go
 // through the label map (a list's text is a name, not a label value), and the
-// exchange guard never touches a direct sanctions type. What this file adds to a
-// finished report is detail: the lists a flag rests on (annotate), one flag about
-// the reported address itself, which stays outside the score as its own label
-// does (selfFlag), and the identity of the data (describe).
+// exchange guard never touches a direct sanctions type. Beside the row, a listed
+// reported address gets a flag about itself (selfFlag) and a term of the score
+// of its own (own_listing), which a label of its own does not set.
+// What this file adds to a finished report is detail: the lists a flag rests on
+// (annotate) and the identity of the data (describe).
 //
 // A report never runs without the lists once the key is set. A mistake in the
 // block is a start-up error; a defect of the data file, whatever it is, leaves
@@ -73,8 +74,8 @@ const (
 	// error, so one unusable file does not read as a failing server); the reason
 	// and the path are in the log.
 	sanctionsListsRefusal = "the risk report is not available: the sanctions lists it is matched against could not be loaded, and a report without them is not given"
-	// selfNote says what the flag about the reported address itself is not.
-	selfNote = "the reported address itself is on the list; its own listing is not part of the score, the direct floor or the attribution, which cover the funds it received and sent"
+	// selfNote says what the flag about the reported address itself does.
+	selfNote = "the reported address itself is on the list; its own listing sets own_listing in the score and is not part of the direct floor or the attribution, which cover the funds it received and sent"
 	// selfDirection is the direction of that flag.
 	selfDirection = "self"
 	// maxListsBytes bounds how much of a wrongly configured path is read.
@@ -500,7 +501,7 @@ func (l *sanctionsLists) describe(p *paramsOut, chain string) {
 		parts = append(parts, fmt.Sprintf("%s as of %s (%s)", lo.List, lo.AsOf, countOf(lo.Addresses[chain], chain)))
 	}
 	p.Notes = append(p.Notes, "published sanctions lists matched by address (data sha256 "+l.out.SHA256[:12]+"): "+strings.Join(parts, ", ")+
-		"; a listed address counts as one Sanctions label of a sanctions list wherever the report reads labels, so it sets the score and ends a path as such a label does; the reported address itself is matched too, and like a label of its own that is not part of the score")
+		"; a listed address counts as one Sanctions label of a sanctions list wherever the report reads labels, so it sets the score and ends a path as such a label does; the reported address itself is matched too: its own listing sets own_listing in the score")
 }
 
 // withRow adds to an address's label rows the one a list match stands for: one
@@ -611,8 +612,8 @@ func listEntry(lm listMatch) string {
 }
 
 // ownListLine says that the reported address itself is listed; "" when it is
-// not. It is printed beside the score, after the own-label line, and says it is
-// not in it.
+// not. It is printed beside the score, after the own-label line, with what it
+// puts under it.
 func ownListLine(rep *reportOut) string {
 	var parts []string
 	for _, lm := range selfLists(rep) {
@@ -625,7 +626,7 @@ func ownListLine(rep *reportOut) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return "The address itself is on a sanctions list (not part of the score): " + strings.Join(parts, "; ") + "."
+	return fmt.Sprintf("The address itself is on a sanctions list (own_listing %.2f in the score): %s.", *rep.Score.OwnListing, strings.Join(parts, "; "))
 }
 
 // writeListMatches lists under a flag's headline the list matches its rows rest
@@ -646,7 +647,7 @@ func writeListMatches(b *strings.Builder, fs []flagOut) {
 				line += ", " + e
 			}
 			if self {
-				line += " (not part of the score)"
+				line += " (own_listing in the score)"
 			} else {
 				line += "; " + transfersText(f.Detail) + timingText[lm.Timing]
 			}

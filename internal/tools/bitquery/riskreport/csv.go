@@ -123,7 +123,7 @@ func csvStatus(rep *reportOut) string {
 		parts = append(parts, "flags found: "+strings.Join(flags, ", "))
 	}
 	if own := listNames(selfLists(rep)); own != "" {
-		parts = append(parts, "the address itself is on a sanctions list ("+own+"), not part of the score")
+		parts = append(parts, fmt.Sprintf("the address itself is on a sanctions list (%s), own_listing %g in the score", own, *rep.Score.OwnListing))
 	}
 	return strings.Join(parts, "; ")
 }

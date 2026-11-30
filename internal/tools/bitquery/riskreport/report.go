@@ -114,9 +114,12 @@ type scoreOut struct {
 	// The counterparty that set the direct floor, so a score is never
 	// unexplained when the connections hold nothing above min_amount_usd.
 	DirectFloorFrom map[string]any `json:"direct_floor_from,omitempty"`
-	Formula         string         `json:"formula"`
-	WeightsUsed     map[string]any `json:"weights_used"`
-	TopDrivers      []driver       `json:"top_drivers"`
+	// OwnListing is what a sanctions list that names the reported address itself
+	// puts under the score; absent when none does.
+	OwnListing  *float64       `json:"own_listing,omitempty"`
+	Formula     string         `json:"formula"`
+	WeightsUsed map[string]any `json:"weights_used"`
+	TopDrivers  []driver       `json:"top_drivers"`
 }
 
 type connectionOut struct {
@@ -1185,6 +1188,12 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	rep.Summary.AttributedPct = round(100*ratio(totalAttributed, totalBase), 2)
 	rep.Score = scoreOut{Formula: formulaText, WeightsUsed: req.weights.used(), DirectFloor: round(directFloor, 2), DirectFloorFrom: floorFrom}
 	best := directFloor
+	if len(selfLists(rep)) > 0 {
+		f := max(req.weights.factor(sanctionsListType, received), req.weights.factor(sanctionsListType, sent))
+		v := round(f, 2)
+		rep.Score.OwnListing, rep.Score.Formula = &v, formulaListed
+		best = max(best, f)
+	}
 	for _, d := range dirs {
 		if s, ok := req.weights.dirScore(amounts[d], d); ok {
 			v := round(s, 2)

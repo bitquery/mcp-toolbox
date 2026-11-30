@@ -1087,7 +1087,7 @@ func selfFlag(t *testing.T, out map[string]any) map[string]any {
 }
 
 // TestSanctionsListSelf: the reported address itself on a list, in the three
-// formats, outside the score.
+// formats, with its own term of the score.
 func TestSanctionsListSelf(t *testing.T) {
 	path := writeLists(t, fileJSON(
 		listJSON("OFAC SDN", "2026-10-16", rowJSON("tron", at5Target, "EXAMPLE PARTY", "2026-09-01"), rowJSON("tron", ofacSeven[0], "ANOTHER PARTY", "2026-09-01")),
@@ -1115,8 +1115,8 @@ func TestSanctionsListSelf(t *testing.T) {
 			t.Errorf("detail.%s = %v, want %v", k, d[k], want)
 		}
 	}
-	if note, _ := d["note"].(string); !strings.Contains(note, "not part of the score") {
-		t.Errorf("the flag does not say it is outside the score: %v", d)
+	if note, _ := d["note"].(string); !strings.Contains(note, "sets own_listing in the score") {
+		t.Errorf("the flag does not say what it does to the score: %v", d)
 	}
 	for _, k := range []string{"counterparty", "amount", "transfers", "first", "last"} {
 		if _, ok := d[k]; ok {
@@ -1134,10 +1134,17 @@ func TestSanctionsListSelf(t *testing.T) {
 	if ev, ok := f["evidence_txs"].([]any); !ok || len(ev) != 0 {
 		t.Errorf("evidence_txs = %v, want an empty list", f["evidence_txs"])
 	}
-	// Outside the score: the report of an unlabelled address's, whose one
-	// counterparty is unlabelled too.
-	if sc := out["score"].(map[string]any); sc["value"] != float64(45) || sc["direct_floor"] != float64(0) || len(out["connections"].([]any)) != 0 {
-		t.Errorf("the address's own listing is in the score: %v, %v", sc, out["connections"])
+	// The listing is a term of the score of its own: what the counterparties give
+	// (one, unlabelled) and the direct floor are what they were.
+	if sc := out["score"].(map[string]any); sc["value"] != float64(100) || sc["own_listing"] != float64(100) || sc["received_score"] != float64(45) ||
+		sc["direct_floor"] != float64(0) || sc["direct_floor_from"] != nil || len(out["connections"].([]any)) != 0 {
+		t.Errorf("score: %v, connections %v", sc, out["connections"])
+	}
+	if f := out["score"].(map[string]any)["formula"].(string); !strings.Contains(f, "score = max(received_score, sent_score, direct_floor, own_listing)") || !strings.Contains(f, "own_listing = the weight of Sanctions") {
+		t.Errorf("the formula does not name the term: %s", f)
+	}
+	if v := out["at_a_glance"].(map[string]any)["score"]; v != float64(100) {
+		t.Errorf("at_a_glance.score = %v", v)
 	}
 	if lb := out["summary"].(map[string]any)["labels"].(map[string]any); lb["owner"] != "EXAMPLE PARTY" || lb["owner_type"] != "Sanctions" {
 		t.Errorf("summary.labels: %v", lb)
@@ -1147,37 +1154,40 @@ func TestSanctionsListSelf(t *testing.T) {
 	}
 
 	// Markdown: beside the score, after the own-label line, and under the flag.
-	own, listed := "Own label of the address (not part of the score, which covers the funds it received and sent): EXAMPLE PARTY (Sanctions).\n\n",
-		"The address itself is on a sanctions list (not part of the score): OFAC SDN as of 2026-10-16 (EXAMPLE PARTY, designated 2026-09-01); UK OFSI as of 2026-10-15.\n\n"
+	own, listed := "Own label of the address (only its sanctions listing, the next line, is part of the score; the rest covers the funds it received and sent): EXAMPLE PARTY (Sanctions).\n\n",
+		"The address itself is on a sanctions list (own_listing 100.00 in the score): OFAC SDN as of 2026-10-16 (EXAMPLE PARTY, designated 2026-09-01); UK OFSI as of 2026-10-15.\n\n"
 	if !strings.Contains(md, own+listed) {
 		t.Errorf("markdown:\n%s\nwant\n%s", md, own+listed)
+	}
+	if want := "## Score: 100.0 / 100 (high)\n\nscore = max(received 45.00, sent n/a, direct_floor 0.00, own_listing 100.00) = 100.0\n\n"; !strings.Contains(md, want) {
+		t.Errorf("markdown:\n%s\nwant\n%s", md, want)
 	}
 	if s, l, e := strings.Index(md, "## Score"), strings.Index(md, listed), strings.Index(md, "## Exposure"); s < 0 || l < s || e < l {
 		t.Errorf("the line is not in the score section: %d, %d, %d", s, l, e)
 	}
 	flagLines := "- direct sanctions: found (Sanctions (self))\n" +
-		"  - on the OFAC SDN list as of 2026-10-16: the address itself, EXAMPLE PARTY, designated 2026-09-01 (not part of the score)\n" +
-		"  - on the UK OFSI list as of 2026-10-15: the address itself (not part of the score)\n" +
+		"  - on the OFAC SDN list as of 2026-10-16: the address itself, EXAMPLE PARTY, designated 2026-09-01 (own_listing in the score)\n" +
+		"  - on the UK OFSI list as of 2026-10-15: the address itself (own_listing in the score)\n" +
 		"- risky dust: not_found\n"
 	if !strings.Contains(md, flagLines) {
 		t.Errorf("markdown:\n%s\nwant\n%s", md, flagLines)
 	}
 	// CSV: the status names the flag and the list.
-	if want := "flags found: direct_sanctions; the address itself is on a sanctions list (OFAC SDN, UK OFSI), not part of the score"; !strings.Contains(doc, want) {
+	if want := "flags found: direct_sanctions; the address itself is on a sanctions list (OFAC SDN, UK OFSI), own_listing 100 in the score"; !strings.Contains(doc, want) {
 		t.Errorf("csv:\n%s\nwant %q", doc, want)
 	}
 	if strings.Contains(md+doc, "<nil>") || strings.Contains(md+doc, "%!") {
 		t.Errorf("an empty value is printed:\n%s\n%s", md, doc)
 	}
 
-	// A listed counterparty beside it: two flags, the address itself first; the
-	// counterparty is what scores.
+	// A listed counterparty beside it: two flags, the address itself first; each
+	// has its own term of the score.
 	out, md, doc = run(ofacSeven[0], nil)
 	fs := flagsOf(out, "direct_sanctions")
 	if len(fs) != 2 || fs[0]["detail"].(map[string]any)["direction"] != "self" || fs[1]["detail"].(map[string]any)["counterparty"] != ofacSeven[0] {
 		t.Errorf("flags: %v", fs)
 	}
-	if sc := out["score"].(map[string]any); sc["value"] != float64(100) || sc["direct_floor_from"].(map[string]any)["counterparty"] != ofacSeven[0] {
+	if sc := out["score"].(map[string]any); sc["value"] != float64(100) || sc["own_listing"] != float64(100) || sc["direct_floor_from"].(map[string]any)["counterparty"] != ofacSeven[0] {
 		t.Errorf("score: %v", sc)
 	}
 	if !strings.Contains(md, "found (Sanctions (self) +1 more)") || !strings.Contains(md, "`"+ofacSeven[0]+"`, ANOTHER PARTY") || !strings.Contains(doc, "the address itself is on a sanctions list") {
@@ -1205,6 +1215,88 @@ func TestSanctionsListSelf(t *testing.T) {
 	selfFlag(t, decode(t, invokeReport(t, st, sentOnly, map[string]any{"chain": "tron", "address": at5Target, "direction": "sent"})))
 }
 
+// TestSanctionsListSelfScore: the term the address's own listing sets follows
+// the weights in force, needs no flow, and is in no other report.
+func TestSanctionsListSelfScore(t *testing.T) {
+	path := writeLists(t, fileJSON(listJSON("OFAC SDN", "2026-10-16", rowJSON("tron", at5Target, "EXAMPLE PARTY", ""))))
+	score := func(chain *fakeChain, p map[string]any) map[string]any {
+		tool := newTestToolWith(t, chain, &fakeLabels{}, withLists(path))
+		q := map[string]any{"chain": "tron", "address": at5Target}
+		for k, v := range p {
+			q[k] = v
+		}
+		// The test tool declares no weights parameter.
+		q["format"] = "json"
+		rep, err := tool.run(context.Background(), q)
+		if err != nil {
+			t.Fatalf("run(%v): %v", q, err)
+		}
+		return decode(t, rep)["score"].(map[string]any)
+	}
+	for _, c := range []struct {
+		name       string
+		sanctions  map[string]any
+		own, value float64
+	}{
+		{"the default profile", nil, 100, 100},
+		{"a weight of 0", map[string]any{"weight": 0}, 0, 45},
+		{"the higher of the two levels", map[string]any{"receiving": "None", "sending": "Medium"}, 60, 60},
+		{"below what the counterparties give", map[string]any{"weight": 30}, 30, 45},
+	} {
+		p := map[string]any{}
+		if c.sanctions != nil {
+			p["weights"] = map[string]any{"Sanctions": c.sanctions}
+		}
+		// The term is there, and 0 when the weights make it 0.
+		if sc := score(contactChain(plainSender), p); sc["own_listing"] != c.own || sc["value"] != c.value {
+			t.Errorf("%s: own_listing %v, value %v, want %v and %v", c.name, sc["own_listing"], sc["value"], c.own, c.value)
+		}
+	}
+	// It is not about a transfer: the direction, the view and min_amount_usd do
+	// not change it, and it stands without any scored flow.
+	for _, p := range []map[string]any{{"direction": "sent"}, {"view": "all"}} {
+		if sc := score(contactChain(plainSender), p); sc["own_listing"] != float64(100) || sc["value"] != float64(100) {
+			t.Errorf("%v: %v", p, sc)
+		}
+	}
+	small := &fakeChain{assets: []map[string]any{usdtAssetRow("50000000", "0", 1, 0)},
+		edges: []map[string]any{edgeRow("in", plainSender, "50000000", "0", "50000000", 1, [4]string{"1", "1", "50000000", "0"}, "aa")}}
+	if sc := score(small, nil); sc["own_listing"] != float64(100) || sc["value"] != float64(100) || sc["received_score"] != nil {
+		t.Errorf("no scored flow: %v", sc)
+	}
+	tool := newTestToolWith(t, small, &fakeLabels{}, withLists(path))
+	md := markdownOf(t, tool, small, map[string]any{"chain": "tron", "address": at5Target})
+	for _, want := range []string{"## Score: 100.0 / 100 (high)", "- none: the score is the address's own listing (see above); no scored-flow shares apply\n",
+		"All transfers are at or below min_amount_usd (100 USD), so no flow was scored — see flags."} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown:\n%s\nwant %q", md, want)
+		}
+	}
+	// Beside a listed counterparty of another entity, each term stands.
+	both := writeLists(t, fileJSON(listJSON("OFAC SDN", "2026-10-16", rowJSON("tron", at5Target, "", ""), rowJSON("tron", ofacSeven[0], "", ""))))
+	bc := contactChain(ofacSeven[0])
+	bt := newTestToolWith(t, bc, &fakeLabels{}, withLists(both))
+	sc := decode(t, invokeReport(t, bt, bc, map[string]any{"chain": "tron", "address": at5Target}))["score"].(map[string]any)
+	if sc["own_listing"] != float64(100) || sc["direct_floor"] != float64(100) || sc["received_score"] != float64(100) || sc["value"] != float64(100) {
+		t.Errorf("score: %v", sc)
+	}
+
+	// Every other report: no term, and today's formula and texts.
+	chain := contactChain(plainSender)
+	other := writeLists(t, fileJSON(listJSON("OFAC SDN", "2026-10-16", rowJSON("tron", ofacSeven[0], "ANOTHER PARTY", ""))))
+	for _, mut := range []func(*MethodConfig){withLists(other), func(*MethodConfig) {}} {
+		ot := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: {ofacRow()}}}, mut)
+		o := decode(t, invokeReport(t, ot, chain, map[string]any{"chain": "tron", "address": at5Target}))["score"].(map[string]any)
+		if _, ok := o["own_listing"]; ok || o["formula"] != formulaText || o["value"] != float64(45) {
+			t.Errorf("score: %v", o)
+		}
+		if md := markdownOf(t, ot, chain, map[string]any{"chain": "tron", "address": at5Target}); !strings.Contains(md, "score = max(received 45.00, sent n/a, direct_floor 0.00) = 45.0\n") ||
+			!strings.Contains(md, "Own label of the address (not part of the score, which covers the funds it received and sent): ") {
+			t.Errorf("markdown:\n%s", md)
+		}
+	}
+}
+
 // TestSanctionsListIdentity: a report names the lists it was matched against,
 // so two reports on different lists differ.
 func TestSanctionsListIdentity(t *testing.T) {
@@ -1224,7 +1316,7 @@ func TestSanctionsListIdentity(t *testing.T) {
 		if !strings.Contains(md, "(data sha256 "+hex.EncodeToString(sum[:])[:12]+"): OFAC SDN as of 2026-10-16 (1 tron address)") {
 			t.Errorf("the markdown does not name the list and its data: %s", md)
 		}
-		if !strings.Contains(md, "counts as one Sanctions label of a sanctions list") || !strings.Contains(md, "not part of the score") || strings.Contains(md, "does not change the score") {
+		if !strings.Contains(md, "counts as one Sanctions label of a sanctions list") || !strings.Contains(md, "sets own_listing in the score") || strings.Contains(md, "does not change the score") {
 			t.Errorf("the note does not say what a match does: %s", md)
 		}
 		ls, _ := p["sanctions_lists"].(map[string]any)
