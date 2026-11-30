@@ -114,7 +114,10 @@ var builtins = load([]Resource{
 		Title:       "Flow Graph",
 		Description: "Interactive graph of the value flows between addresses.",
 		MimeType:    AppMimeType,
-		// Exports are copied to the clipboard: the sandbox grants no downloads.
+		// Exports are copied to the clipboard. In the sandbox no download starts
+		// from a link, a blob: or a data: URL; a host that lists downloadFile in
+		// its capabilities saves a file for the view (ui/download-file), which the
+		// page does not ask for.
 		UI:   &UIMeta{Permissions: &Permissions{ClipboardWrite: &Permission{}}},
 		file: "static/flow-graph.html",
 	},

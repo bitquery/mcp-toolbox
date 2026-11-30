@@ -53,7 +53,9 @@ The page picks its mode at start-up, in this order.
    - **Other requests:** `ui/open-link` for `view_url` (`https` only; when the host has no `openLinks`, the
      link is copied instead), `ui/request-display-mode` for full screen (only when the host lists
      `fullscreen`), and `ui/notifications/size-changed` after every render and on resize.
-   - **Exports are copied, not downloaded,** because the sandbox grants no downloads. The view tries
+   - **Exports are copied, not downloaded.** In the sandbox no download starts from a link, a `blob:` or a
+     `data:` URL. A host that lists `downloadFile` in its capabilities saves a file for the view
+     (`ui/download-file`); the view does not use it. The view tries
      `document.execCommand('copy')`, then `navigator.clipboard.writeText`. If both fail, it shows a text box
      for manual copying. The resource should declare `_meta.ui.permissions.clipboardWrite: {}`. It needs no
      `_meta.ui.csp` domains.
