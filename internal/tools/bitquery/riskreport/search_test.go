@@ -793,7 +793,7 @@ func TestStatementTimeFollowsDeadline(t *testing.T) {
 	ex := newExecutor(chain, nil, withDefaults(Thresholds{}))
 	ctx, cancel := context.WithTimeout(context.Background(), 7500*time.Millisecond)
 	defer cancel()
-	if _, err := ex.assets(ctx, plainSender, window{}); err != nil {
+	if _, err := ex.assets(ctx, plainSender, window{}, tronAsset{}); err != nil {
 		t.Fatal(err)
 	}
 	m := regexp.MustCompile(`max_execution_time = ([0-9]+)`).FindStringSubmatch(chain.statements[0])

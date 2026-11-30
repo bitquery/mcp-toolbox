@@ -126,12 +126,33 @@ type assetsResult struct {
 	truncated bool
 }
 
-func (e *executor) assets(ctx context.Context, addr string, w window) (assetsResult, error) {
+// byTransfers moves the asset the caller asked for, which the assets statement
+// returns first, down to its place by transfers: the other rows are in that
+// order, so the list in the summary does not depend on the asset asked for.
+func byTransfers(rows []assetRow, asked tronAsset) {
+	if len(rows) == 0 || rows[0].asset.Key != asked.Key {
+		return
+	}
+	before := func(a, b assetRow) bool {
+		if na, nb := a.nIn+a.nOut, b.nIn+b.nOut; na != nb {
+			return na > nb
+		}
+		if a.asset.Contract != b.asset.Contract {
+			return a.asset.Contract < b.asset.Contract
+		}
+		return a.asset.TRC10 < b.asset.TRC10
+	}
+	for i := 1; i < len(rows) && before(rows[i], rows[i-1]); i++ {
+		rows[i], rows[i-1] = rows[i-1], rows[i]
+	}
+}
+
+func (e *executor) assets(ctx context.Context, addr string, w window, asked tronAsset) (assetsResult, error) {
 	maxRows, err := e.maxRows()
 	if err != nil {
 		return assetsResult{}, err
 	}
-	rows, err := e.query(ctx, "assets", headerSender, assetsStatement(addr, w, maxRows, e.secs(ctx)))
+	rows, err := e.query(ctx, "assets", headerSender, assetsStatement(addr, w, asked, maxRows, e.secs(ctx)))
 	if err != nil {
 		return assetsResult{}, err
 	}
@@ -177,6 +198,7 @@ func (e *executor) assets(ctx context.Context, addr string, w window) (assetsRes
 		}
 		out.rows = append(out.rows, row)
 	}
+	byTransfers(out.rows, asked)
 	return out, nil
 }
 

@@ -98,6 +98,19 @@ func ethAssetCond(a tronAsset) string {
 	}
 }
 
+// ethFirstTerm is the ORDER BY term that puts the asset the caller asked for
+// ahead of the assets statement's LIMIT ("" when none was asked for). The
+// contract is checked here as in ethAssetCond.
+func ethFirstTerm(a tronAsset) string {
+	switch {
+	case a.Native:
+		return "(Native = 1) DESC, "
+	case ethAddressRe.MatchString(a.Contract):
+		return fmt.Sprintf("(Native = 0 AND Contract = '%s') DESC, ", strings.ToLower(a.Contract))
+	}
+	return ""
+}
+
 // parseEthAsset reads the asset parameter: "" (choose), ETH, or an ERC-20
 // contract address (0x…). It lower-cases a contract, as every address is.
 func parseEthAsset(s string) (tronAsset, bool, error) {
@@ -131,8 +144,9 @@ func ethPriceKey(a tronAsset) string {
 // balance and the window totals end at the same moment). It groups by
 // (native, contract) — Ethereum has no TRC-10 asset id — and First_In is the
 // first receipt of each asset in the window, which the counterparty statement
-// takes as a literal instead of reading the receipts again.
-func ethAssetsStatement(addr string, w window, maxRows int64, maxSeconds int) string {
+// takes as a literal instead of reading the receipts again. It returns the 200
+// assets with the most transfers; the asset asked for is always among them.
+func ethAssetsStatement(addr string, w window, asked tronAsset, maxRows int64, maxSeconds int) string {
 	inWin := "1"
 	if c := w.lower(); c != "" {
 		inWin = strings.TrimPrefix(c, " AND ")
@@ -161,11 +175,11 @@ FROM (
   )
   GROUP BY Native, SC
 )
-ORDER BY n_in + n_out DESC, Contract
+ORDER BY %[8]sn_in + n_out DESC, Contract
 LIMIT 200
 %[2]s
 FORMAT JSON`, ethRaw(addr), settings(maxRows, 1000, maxSeconds), "if(SC != '', "+ethHex("SC")+", '')", inWin, ethReceiver, ethSender,
-		pinCond(w.Before))
+		pinCond(w.Before), ethFirstTerm(asked))
 }
 
 // ethPriceStatement reads the report asset's USD price from the ETH price store
@@ -243,12 +257,12 @@ FORMAT JSON`, ethHex("C"),
 // assetsEth totals every asset of the address on Ethereum. It mirrors
 // executor.assets, parsing the same row shape without a TRC-10 asset id: an
 // asset is native ETH or an ERC-20 identified by its contract.
-func (e *executor) assetsEth(ctx context.Context, addr string, w window) (assetsResult, error) {
+func (e *executor) assetsEth(ctx context.Context, addr string, w window, asked tronAsset) (assetsResult, error) {
 	maxRows, err := e.maxRows()
 	if err != nil {
 		return assetsResult{}, err
 	}
-	rows, err := e.query(ctx, "assets", headerSender, ethAssetsStatement(addr, w, maxRows, e.secs(ctx)))
+	rows, err := e.query(ctx, "assets", headerSender, ethAssetsStatement(addr, w, asked, maxRows, e.secs(ctx)))
 	if err != nil {
 		return assetsResult{}, err
 	}
@@ -285,6 +299,7 @@ func (e *executor) assetsEth(ctx context.Context, addr string, w window) (assets
 		}
 		out.rows = append(out.rows, row)
 	}
+	byTransfers(out.rows, asked)
 	return out, nil
 }
 

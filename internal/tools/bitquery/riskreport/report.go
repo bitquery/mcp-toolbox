@@ -621,9 +621,9 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	if req.chain == "bitcoin" {
 		assets, err = ex.assetsBitcoin(ctx, req.address, req.w, req.windowed)
 	} else if req.chain == "ethereum" {
-		assets, err = ex.assetsEth(ctx, req.address, req.w)
+		assets, err = ex.assetsEth(ctx, req.address, req.w, req.asset)
 	} else {
-		assets, err = ex.assets(ctx, req.address, req.w)
+		assets, err = ex.assets(ctx, req.address, req.w, req.asset)
 	}
 	if err != nil {
 		return nil, err
