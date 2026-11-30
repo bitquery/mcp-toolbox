@@ -45,6 +45,9 @@ type executor struct {
 	// btc is the Bitcoin scratch: the receipt and spend transactions
 	// assetsBitcoin read, which counterpartiesBitcoin consumes (nil off Bitcoin).
 	btc *btcState
+	// ethNative is the answer to the report's one read of the native ETH price
+	// (nil before it), shared by the pick of the report asset and the thresholds.
+	ethNative *ethNativePrice
 }
 
 // newExecutor builds an executor: the shared runner (package chainexec) carries the
@@ -207,7 +210,8 @@ func (e *executor) price(ctx context.Context, asset tronAsset, pin time.Time) (f
 
 // pickAsset returns the report asset: the one asked for, or else the one with
 // the largest USD volume in the window among the assets with a price, or else
-// the one with the most transfers.
+// the one with the most transfers. On Ethereum, with no asset asked for,
+// pickAssetEth decides.
 func pickAsset(a assetsResult, req request, prices map[string]float64) (tronAsset, assetRow, bool) {
 	if req.assetSet {
 		for _, r := range a.rows {

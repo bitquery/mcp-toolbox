@@ -615,6 +615,16 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		return nil, err
 	}
 	asset, row, ok := pickAsset(assets, req, m.assetUSD[req.chain])
+	if req.chain == "ethereum" && !req.assetSet {
+		var note string
+		if row, ok, note, err = ex.pickAssetEth(ctx, assets, req, m.assetUSD[req.chain]); err != nil {
+			return nil, err
+		}
+		asset = row.asset
+		if note != "" {
+			rep.Params.Notes = append(rep.Params.Notes, note)
+		}
+	}
 	if !ok {
 		if req.assetSet {
 			return nil, fmt.Errorf("the address has no transfers of asset %s in the window", req.asset.Key)

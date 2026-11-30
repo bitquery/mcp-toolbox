@@ -35,8 +35,13 @@ import (
 type fakeEthChain struct {
 	assets, edges, other []map[string]any
 	price                string
-	statements           []string
-	headers              []string
+	// prices, when set, answers a price read by its store key ("" is native ETH;
+	// a key it does not hold has no price) and price is not used; priceErr fails
+	// every price read.
+	prices     map[string]string
+	priceErr   error
+	statements []string
+	headers    []string
 }
 
 func (f *fakeEthChain) SourceType() string             { return "http" }
@@ -58,9 +63,16 @@ func (f *fakeEthChain) RunRequest(_ context.Context, req *http.Request) (any, er
 	var rows []map[string]any
 	switch {
 	case strings.Contains(s, "prices_eth_dict"):
+		if f.priceErr != nil {
+			return nil, f.priceErr
+		}
+		price := f.price
+		if f.prices != nil {
+			price = f.prices[ethPriceKeyRe.FindStringSubmatch(s)[1]]
+		}
 		var p any
-		if f.price != "" {
-			p = f.price
+		if price != "" {
+			p = price
 		}
 		rows = []map[string]any{{"Price": p}}
 	case strings.Contains(s, "AS Dir_Counterparties"):
@@ -101,7 +113,16 @@ func ethTokenAssetRow(contract, symbol, recv, sent string, nIn, nOut int) map[st
 
 func newEthTestTool(t *testing.T, eth *fakeEthChain, labels *fakeLabels) Tool {
 	t.Helper()
+	return newEthTestToolWith(t, eth, labels, nil)
+}
+
+// newEthTestToolWith builds the tool with a change to its method block.
+func newEthTestToolWith(t *testing.T, eth *fakeEthChain, labels *fakeLabels, change func(*MethodConfig)) Tool {
+	t.Helper()
 	mc := loadMethodConfig(t)
+	if change != nil {
+		change(&mc)
+	}
 	cfg := Config{
 		ConfigBase:   tools.ConfigBase{Name: "address_risk_report", Description: "risk report"},
 		Type:         resourceType,

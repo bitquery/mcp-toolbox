@@ -35,6 +35,7 @@ package riskreport
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"regexp"
@@ -286,11 +287,92 @@ func (e *executor) assetsEth(ctx context.Context, addr string, w window) (assets
 	return out, nil
 }
 
-// priceEth reads the report asset's USD price from the ETH price store at the
-// pin, as one billed statement counted in the report's cost (named "price"). It
+// pickAssetEth picks the report asset of a report no asset was asked for. Native
+// ETH has no constant price, so pickAsset alone cannot weigh it: here it is
+// weighed in USD, at the store's price, against the assets that have a constant.
+// A token that has none is never weighed, not even at a store price: the issuer
+// of a spam airdrop chooses how many transfers a wallet gets, of what amount, and
+// can make the price. Such a token is picked, by its transfers, only when the
+// address has no transfers of ETH or of an asset with a constant in the window,
+// and the note says so. When ETH is picked although the address sent such a
+// token, a note says that too: a wallet that moves a token and uses ETH for gas
+// would otherwise get a report about its gas.
+//
+// The ETH price is read only when there is something to weigh ETH against, and
+// the report reads it in that case anyway (as the report asset's price, or for
+// the native dust bar), so the pick adds no statement. Without it nothing is
+// compared by raw amount: the assets with a constant are kept, and the note says
+// that ETH was not weighed.
+func (e *executor) pickAssetEth(ctx context.Context, a assetsResult, req request, usd map[string]float64) (row assetRow, ok bool, note string, err error) {
+	var native *assetRow
+	constant, otherSent := false, false
+	for i := range a.rows {
+		r := &a.rows[i]
+		switch {
+		case r.nIn+r.nOut == 0:
+		case usd[r.asset.Key] > 0:
+			// Transfers of zero value (address poisoning sends them in USDT) are
+			// nothing to weigh ETH against.
+			constant = constant || r.recv.Sign() > 0 || r.sent.Sign() > 0
+		case r.asset.Native:
+			native = r
+		case r.nOut > 0 && r.sent.Sign() > 0:
+			otherSent = true
+		}
+	}
+	if native != nil && !constant {
+		if otherSent {
+			note = "no asset was given, so the report is about ETH; the address also sent tokens that have no constant USD price, which were not weighed against ETH; set asset to a token contract to report on one of them"
+		}
+		return *native, true, note, nil
+	}
+	if native != nil {
+		p, perr := e.priceEth(ctx, native.asset, req.w.Before)
+		if classifyLimit(ctx, perr) == stopLimit {
+			return assetRow{}, false, "", perr
+		}
+		if p > 0 {
+			usd = maps.Clone(usd)
+			usd[native.asset.Key] = p
+		} else {
+			note = "no asset was given and no ETH price was available, so the ETH the address moved was not compared with its other assets when the report asset was chosen; set asset to ETH to report on it"
+		}
+	}
+	_, row, ok = pickAsset(a, req, usd)
+	if ok && usd[row.asset.Key] <= 0 {
+		none := "the address has no transfers of ETH or of an asset with a constant USD price in the window"
+		if a.truncated {
+			none = "neither ETH nor an asset with a constant USD price is among the 200 assets with the most transfers in the window, the only ones read"
+		}
+		note = "no asset was given and " + none + ", so the report asset is the token with the most transfers, which may be an unsolicited one; set asset to report on another"
+	}
+	return row, ok, note, nil
+}
+
+// ethNativePrice is the answer to a read of the native ETH price.
+type ethNativePrice struct {
+	usd float64
+	err error
+}
+
+// priceEth reads an asset's USD price from the ETH price store at the pin. It
 // returns 0 and no error when the store has no price for the asset, so a miss is
-// never read as 0 USD by the caller.
+// never read as 0 USD by the caller. Native ETH is read once per report, a
+// failure included: each read is a billed statement, and the pin is the same.
 func (e *executor) priceEth(ctx context.Context, asset tronAsset, pin time.Time) (float64, error) {
+	if !asset.Native {
+		return e.readPriceEth(ctx, asset, pin)
+	}
+	if e.ethNative == nil {
+		usd, err := e.readPriceEth(ctx, asset, pin)
+		e.ethNative = &ethNativePrice{usd: usd, err: err}
+	}
+	return e.ethNative.usd, e.ethNative.err
+}
+
+// readPriceEth is one price read of the ETH store: one billed statement counted
+// in the report's cost (named "price").
+func (e *executor) readPriceEth(ctx context.Context, asset tronAsset, pin time.Time) (float64, error) {
 	maxRows, err := e.maxRows()
 	if err != nil {
 		return 0, err
