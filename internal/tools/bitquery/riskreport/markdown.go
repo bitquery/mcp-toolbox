@@ -124,14 +124,16 @@ func sentence(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:] + "."
 }
 
+// short is a label value or a list's name for an entity as the document prints
+// it: it is data, so it stays on its line, and short.
+func short(v string) string {
+	return strings.ToValidUTF8(truncate(strings.Join(strings.Fields(v), " "), markdownLabelLen), "")
+}
+
 // ownLabelLine is what the labels say about the reported address itself; "" when
 // they say nothing. It is printed beside the score and says it is not in it: the
 // score covers the funds the address received and sent, whatever the address is.
 func ownLabelLine(s *summaryOut) string {
-	// A label value is data: it stays on this line, and short.
-	short := func(v string) string {
-		return strings.ToValidUTF8(truncate(strings.Join(strings.Fields(v), " "), markdownLabelLen), "")
-	}
 	l := s.Labels
 	var parts []string
 	switch l.Owner {
@@ -186,6 +188,9 @@ func markdownReport(rep *reportOut) string {
 	fmt.Fprintf(&b, "score = max(received %s, sent %s, direct_floor %.2f) = %.1f\n\n",
 		scorePart(sc.ReceivedScore), scorePart(sc.SentScore), sc.DirectFloor, sc.Value)
 	if own := ownLabelLine(&rep.Summary); own != "" {
+		fmt.Fprintf(&b, "%s\n\n", own)
+	}
+	if own := ownListLine(rep); own != "" {
 		fmt.Fprintf(&b, "%s\n\n", own)
 	}
 	if sc.DirectFloorFrom != nil {
@@ -360,6 +365,7 @@ func writeFlagHeadlines(b *strings.Builder, rep *reportOut) {
 			}
 		}
 		fmt.Fprintf(b, "%s\n", line)
+		writeListMatches(b, byType[fo.key])
 	}
 }
 

@@ -112,6 +112,7 @@ func (cfg Config) Initialize(ctx context.Context) (tools.Tool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tool %q: %w", cfg.Name, err)
 	}
+	m.lists.log(ctx, cfg.Name)
 	if len(cfg.ChainSources) == 0 {
 		return nil, fmt.Errorf("tool %q: chainSources is empty", cfg.Name)
 	}

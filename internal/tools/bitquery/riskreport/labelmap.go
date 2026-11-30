@@ -34,6 +34,9 @@ type labelRow struct {
 	Value      string
 	Source     string
 	RecordedAt string
+	// FromList: the row stands for a published sanctions list that names the
+	// address (sanctions.go). No row of the labels source has it.
+	FromList bool
 }
 
 // typedLabel is a label row that maps to an entity type.
@@ -60,6 +63,11 @@ type addressLabels struct {
 func (m *method) classify(chain string, rows []labelRow) addressLabels {
 	var out addressLabels
 	for _, r := range rows {
+		if r.FromList {
+			// The label map reads label values; a list's row brings its type.
+			out.Types = append(out.Types, typedLabel{Type: sanctionsListType, Row: r})
+			continue
+		}
 		if m.attributeOnly[r.LabelType] {
 			out.Attributes = append(out.Attributes, r)
 			continue
@@ -91,7 +99,7 @@ func (m *method) applyExchangeGuard(a addressLabels) addressLabels {
 	if g == nil {
 		return a
 	}
-	held := func(l typedLabel) bool { return g.holder[l.Type] && g.classes[m.sourceClass(l.Row.Source)] }
+	held := func(l typedLabel) bool { return g.holder[l.Type] && g.classes[m.rowClass(l.Row)] }
 	if !slices.ContainsFunc(a.Types, held) {
 		return a
 	}
@@ -138,8 +146,8 @@ func (m *method) match(chain, labelType, value string) (compiledRule, bool) {
 // connection is the one from the most specific source class.
 var sourcePriority = []string{"sanctions-list", "curated", "research", "vendor", "community", "heuristic"}
 
-func (m *method) sourceRank(source string) int {
-	if i := slices.Index(sourcePriority, m.sourceClass(source)); i >= 0 {
+func (m *method) sourceRank(r labelRow) int {
+	if i := slices.Index(sourcePriority, m.rowClass(r)); i >= 0 {
 		return i
 	}
 	return len(sourcePriority)
@@ -174,7 +182,7 @@ func (m *method) eligibleTypes(types []typedLabel) (eligible, excluded []typedLa
 	communityRank := m.classRankOf(communityClass)
 	higher := false
 	for _, l := range types {
-		if m.classRankOf(m.sourceClass(l.Row.Source)) < communityRank {
+		if m.classRankOf(m.rowClass(l.Row)) < communityRank {
 			higher = true
 			break
 		}
@@ -183,7 +191,7 @@ func (m *method) eligibleTypes(types []typedLabel) (eligible, excluded []typedLa
 		return slices.Clone(types), nil
 	}
 	for _, l := range types {
-		if m.sourceClass(l.Row.Source) == communityClass {
+		if m.rowClass(l.Row) == communityClass {
 			excluded = append(excluded, l)
 		} else {
 			eligible = append(eligible, l)
@@ -214,7 +222,7 @@ func (m *method) attribute(a addressLabels, w weights, dir direction) (attributi
 		return m.rowBefore(cands[i], cands[j])
 	})
 	best := cands[0]
-	out := attribution{Label: best, Entity: m.entityKey(best.Row.LabelType, best.Row.Value)}
+	out := attribution{Label: best, Entity: m.rowEntity(best.Row)}
 	for _, c := range cands[1:] {
 		if c.Type != best.Type && !slices.Contains(out.OtherTypes, c.Type) {
 			out.OtherTypes = append(out.OtherTypes, c.Type)
@@ -237,13 +245,19 @@ func (m *method) attribute(a addressLabels, w weights, dir direction) (attributi
 }
 
 // rowBefore orders two label rows of one entity type: the most specific source
-// class first, then sourcePreference, then the source name, then the value.
+// class first, then a label before a list's row, then sourcePreference, then the
+// source name, then the value. A label of a sanctions list names the entity its
+// other labelled addresses have; a list's own spelling of the same party would
+// make a second entity of it.
 // Nothing time-dependent takes part, so a list refresh never renames an entity.
 // Every place that picks one row of a type uses it, so a report names an entity
 // the same way everywhere.
 func (m *method) rowBefore(a, b typedLabel) bool {
-	if sa, sb := m.sourceRank(a.Row.Source), m.sourceRank(b.Row.Source); sa != sb {
+	if sa, sb := m.sourceRank(a.Row), m.sourceRank(b.Row); sa != sb {
 		return sa < sb
+	}
+	if a.Row.FromList != b.Row.FromList {
+		return b.Row.FromList
 	}
 	if pa, pb := m.prefRank(a.Row.Source), m.prefRank(b.Row.Source); pa != pb {
 		return pa < pb
