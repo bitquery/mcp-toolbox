@@ -172,6 +172,8 @@ type unnamedOut struct {
 }
 
 type unnamedMore struct {
+	// Addresses is the distinct addresses of the rows summed here: in view all an
+	// address has a row per direction and cut.
 	Addresses int    `json:"addresses"`
 	Received  string `json:"received"`
 	Sent      string `json:"sent"`
@@ -1450,6 +1452,7 @@ func unnamedRows(u map[string]*unnamedOut, limit, decimals int) ([]unnamedOut, *
 	out := []unnamedOut{}
 	var more *unnamedMore
 	moreRecv, moreSent := new(big.Int), new(big.Int)
+	moreAddrs := map[string]bool{}
 	for i, r := range rows {
 		if i < limit {
 			r.Received = formatUnits(r.recvRaw, decimals)
@@ -1462,7 +1465,8 @@ func unnamedRows(u map[string]*unnamedOut, limit, decimals int) ([]unnamedOut, *
 		if more == nil {
 			more = &unnamedMore{}
 		}
-		more.Addresses++
+		moreAddrs[r.Address] = true
+		more.Addresses = len(moreAddrs)
 	}
 	if more != nil {
 		more.Received = formatUnits(moreRecv, decimals)
