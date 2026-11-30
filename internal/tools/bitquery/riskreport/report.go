@@ -273,6 +273,7 @@ type request struct {
 	view      string
 	format    string
 	maxHops   int
+	csvLimit  int // the unnamed addresses format csv lists
 	w         window
 	minUSD    float64
 	weights   weights
@@ -348,12 +349,10 @@ func (t Tool) parse(p map[string]any) (request, util.ToolboxError) {
 		// markdown is the default: a concise human report, with the whole report
 		// alongside it as structured content.
 		r.format = "markdown"
-	case "json":
-		r.format = "json"
-	case "csv":
-		return r, agentErr("format csv is not available yet; use markdown or json")
+	case "json", "csv":
+		r.format = f
 	default:
-		return r, agentErr("format must be markdown or json")
+		return r, agentErr("format must be markdown, json or csv")
 	}
 	switch r.chain {
 	case "bitcoin":
@@ -392,6 +391,14 @@ func (t Tool) parse(p map[string]any) (request, util.ToolboxError) {
 			return r, agentErr("max_hops must be a whole number from 1 to %d", maxHopsCap)
 		}
 		r.maxHops = int(n)
+	}
+	r.csvLimit = csvLimitDefault
+	if v, ok := p["limit"]; ok && v != nil {
+		n, ok := toFloat(v)
+		if !ok || n < 1 || n > csvLimitMax || n != math.Trunc(n) {
+			return r, agentErr("limit must be a whole number from 1 to %d", csvLimitMax)
+		}
+		r.csvLimit = int(n)
 	}
 	var perr error
 	if r.w.After, perr = parseTime(str("after_time")); perr != nil {
@@ -560,8 +567,12 @@ func (t Tool) run(ctx context.Context, p map[string]any) (any, util.ToolboxError
 	// asks format=json. The markdown is a tools.TextResult, so the handler sends
 	// it as the one text content item verbatim — not JSON-encoded, which would
 	// wrap the document in quotes and escape its newlines.
+	// format csv is a rendered document too and goes the same way.
 	if req.format == "json" {
 		return rep, nil
+	}
+	if req.format == "csv" {
+		return tools.TextResult{Text: csvReport(rep)}, nil
 	}
 	return tools.TextResult{Text: markdownReport(rep)}, nil
 }
@@ -1104,7 +1115,11 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		c.Sent = formatUnits(c.sentRaw, asset.Decimals)
 		rep.Connections = append(rep.Connections, *c)
 	}
-	rep.UnnamedConnections, rep.UnnamedMore = unnamedRows(unnamed, th.UnnamedLimit, asset.Decimals)
+	unnamedLimit := th.UnnamedLimit
+	if req.format == "csv" {
+		unnamedLimit = req.csvLimit
+	}
+	rep.UnnamedConnections, rep.UnnamedMore = unnamedRows(unnamed, unnamedLimit, asset.Decimals)
 	sort.SliceStable(rep.Connections, func(i, j int) bool {
 		ti := new(big.Int).Add(rep.Connections[i].recvRaw, rep.Connections[i].sentRaw)
 		tj := new(big.Int).Add(rep.Connections[j].recvRaw, rep.Connections[j].sentRaw)

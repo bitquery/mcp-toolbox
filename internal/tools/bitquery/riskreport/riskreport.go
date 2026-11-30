@@ -100,6 +100,7 @@ var paramTypes = map[string]string{
 	"before_time":    "string",
 	"min_amount_usd": "float",
 	"max_hops":       "integer",
+	"limit":          "integer",
 	"weights":        "map",
 }
 
