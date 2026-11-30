@@ -126,6 +126,17 @@ type assetsResult struct {
 	truncated bool
 }
 
+// mayExceed is whether the address can have more counterparties than a limit: a
+// counterparty takes a transfer, and the assets hold every transfer unless the
+// read was cut.
+func (r assetsResult) mayExceed(limit int64) bool {
+	var n int64
+	for _, a := range r.rows {
+		n += a.nIn + a.nOut
+	}
+	return r.truncated || n > limit
+}
+
 // byTransfers moves the asset the caller asked for, which the assets statement
 // returns first, down to its place by transfers: the other rows are in that
 // order, so the list in the summary does not depend on the asset asked for.
@@ -344,6 +355,10 @@ func (e *executor) counterparties(ctx context.Context, in cpInput) (edgesResult,
 		other.rows = append(other.rows, contact{Dir: d, Address: addr, Transfers: asInt(r["n"]), NativeDust: asInt(r["n_native_dust"]),
 			NativeAboveDust: asInt(r["n_native_above"]), Imitations: asStrings(r["Imitations"]), First: asStr(r["First"]), Tx: asStrings(r["Tx"])})
 		other.total[d] = asInt(r["Dir_Counterparties"])
+	}
+	if len(in.First) > 0 {
+		byAmount(edges.rows)
+		byTransferCount(other.rows)
 	}
 	return edges, other, nil
 }

@@ -404,7 +404,7 @@ func (e *executor) counterpartiesBitcoin(ctx context.Context, in cpInput) (edges
 		cps   []counterparty
 		trunc bool
 	}{{received, recvCps, recvTrunc}, {sent, sentCps, sentTrunc}} {
-		rows, tot := btcDirTotals(s.cps, in.Limit, s.trunc)
+		rows, tot := btcDirTotals(s.cps, in.Limit, in.First, s.trunc)
 		edges.rows = append(edges.rows, rows...)
 		edges.total[s.dir] = tot
 	}
@@ -412,26 +412,36 @@ func (e *executor) counterpartiesBitcoin(ctx context.Context, in cpInput) (edges
 }
 
 // btcDirTotals sorts a direction's counterparties by amount, keeps the largest
-// limit, and totals ALL of them (the totals cover every counterparty, as the
-// Tron counterparty statement's window totals do). When more were found than
-// are kept, or the per-transaction list was truncated upstream, the direction's
-// counterparty count is set above the kept count so the report reports a cut.
-func btcDirTotals(cps []counterparty, limit int, trunc bool) ([]counterparty, dirTotal) {
+// limit (those of first ahead of the others), and totals ALL of them (the totals
+// cover every counterparty, as the Tron counterparty statement's window totals
+// do). When more were found than are kept, or the per-transaction list was
+// truncated upstream, the direction's counterparty count is set above the kept
+// count so the report reports a cut.
+func btcDirTotals(cps []counterparty, limit int, first []string, trunc bool) ([]counterparty, dirTotal) {
 	tot := dirTotal{raw: new(big.Int), rawAboveMin: new(big.Int)}
 	for _, c := range cps {
 		tot.transfers += c.Transfers
 		tot.raw.Add(tot.raw, c.Raw)
 		tot.rawAboveMin.Add(tot.rawAboveMin, c.RawAboveMin)
 	}
-	sort.SliceStable(cps, func(i, j int) bool {
+	largest := func(i, j int) bool {
 		if c := cps[i].Raw.Cmp(cps[j].Raw); c != 0 {
 			return c > 0
 		}
 		return cps[i].Address < cps[j].Address
-	})
+	}
+	sort.SliceStable(cps, largest)
 	found := len(cps)
 	if limit > 0 && found > limit {
+		if len(first) > 0 {
+			ahead := make(map[string]bool, len(first))
+			for _, a := range first {
+				ahead[a] = true
+			}
+			sort.SliceStable(cps, func(i, j int) bool { return ahead[cps[i].Address] && !ahead[cps[j].Address] })
+		}
 		cps = cps[:limit]
+		sort.SliceStable(cps, largest)
 	}
 	tot.counterparties = int64(found)
 	if trunc && tot.counterparties <= int64(len(cps)) {

@@ -49,6 +49,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -82,6 +83,10 @@ const (
 	selfDirection = "self"
 	// maxListsBytes bounds how much of a wrongly configured path is read.
 	maxListsBytes = 32 << 20
+	// listedFirstMax is the most listed addresses a counterparty statement names.
+	// It keeps the text under 200,000 bytes, for ClickHouse's default
+	// max_query_size of 262,144; the servers' own value was not read.
+	listedFirstMax = 2000
 	// markdownListCap bounds the list matches printed one by one.
 	markdownListCap = 10
 )
@@ -134,6 +139,7 @@ type sanctionsLists struct {
 	path   string
 	out    sanctionsListsOut
 	byAddr map[string][]listMatch // chain + address -> a match per list, in file order
+	addrs  map[string][]string    // chain -> its listed addresses, in order
 	// err is why the file could not be used.
 	err error
 }
@@ -206,7 +212,7 @@ func parseSanctionsLists(data []byte) (*sanctionsLists, error) {
 		return nil, fmt.Errorf("the file holds no list")
 	}
 	sum := sha256.Sum256(data)
-	l := &sanctionsLists{out: sanctionsListsOut{SHA256: hex.EncodeToString(sum[:])}, byAddr: map[string][]listMatch{}}
+	l := &sanctionsLists{out: sanctionsListsOut{SHA256: hex.EncodeToString(sum[:])}, byAddr: map[string][]listMatch{}, addrs: map[string][]string{}}
 	names := map[string]bool{}
 	for i, lf := range f.Lists {
 		if err := checkListText("name", lf.Name, true); err != nil {
@@ -245,6 +251,13 @@ func parseSanctionsLists(data []byte) (*sanctionsLists, error) {
 			lo.Addresses[r.Chain]++
 		}
 		l.out.Lists = append(l.out.Lists, lo)
+	}
+	for key := range l.byAddr {
+		chain, addr, _ := strings.Cut(key, listKeySep)
+		l.addrs[chain] = append(l.addrs[chain], addr)
+	}
+	for _, as := range l.addrs {
+		slices.Sort(as)
 	}
 	return l, nil
 }
@@ -336,7 +349,9 @@ func checkListText(what, s string, required bool) error {
 	return nil
 }
 
-func listKey(chain, addr string) string { return chain + "\x00" + addr }
+const listKeySep = "\x00"
+
+func listKey(chain, addr string) string { return chain + listKeySep + addr }
 
 // listAddress checks an address of a list and returns the form the report
 // meets it in: Tron base58 as written; Ethereum in lower case; Bitcoin base58 as
@@ -504,6 +519,67 @@ func (l *sanctionsLists) describe(p *paramsOut, chain string) {
 	}
 	p.Notes = append(p.Notes, "published sanctions lists matched by address (data sha256 "+l.out.SHA256[:12]+"): "+strings.Join(parts, ", ")+
 		"; a listed address counts as one Sanctions label of a sanctions list wherever the report reads labels, so it sets the score and ends a path as such a label does; the reported address itself is matched too: its own listing sets own_listing in the score")
+}
+
+// first are the addresses a report on the chain looks up whatever their rank
+// among the counterparties, and whether the lists hold more of them than it can
+// name. may is whether the reported address can have more counterparties than
+// the limit: without it no counterparty is past the limit and nothing is named.
+func (l *sanctionsLists) first(chain string, may bool) (addrs []string, tooMany bool) {
+	if l == nil || !may {
+		return nil, false
+	}
+	addrs = l.addrs[chain]
+	// Bitcoin's counterparties are cut here, not in a statement.
+	if chain != "bitcoin" && len(addrs) > listedFirstMax {
+		return nil, true
+	}
+	return addrs, false
+}
+
+// cpFirstTerm is the ORDER BY term that puts the named addresses ahead of a
+// counterparty statement's LIMIT ("" when there are none); raw writes an address
+// as the statement's C column holds it.
+func cpFirstTerm(addrs []string, raw func(string) string) string {
+	if len(addrs) == 0 {
+		return ""
+	}
+	in := make([]string, len(addrs))
+	for i, a := range addrs {
+		in[i] = raw(a)
+	}
+	return "(C IN (" + strings.Join(in, ", ") + ")) DESC, "
+}
+
+// byAmount puts the rows of a counterparty statement that named addresses to
+// list first in the order of one that named none, so that only which rows were
+// read depends on the lists: by amount, a tie by address, as the statement does.
+func byAmount(rows []counterparty) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.Dir != b.Dir {
+			return a.Dir < b.Dir
+		}
+		if c := a.Raw.Cmp(b.Raw); c != 0 {
+			return c > 0
+		}
+		return a.Address < b.Address
+	})
+}
+
+// byTransferCount is byAmount for the contacts in other assets, which the
+// statement orders by their number of transfers.
+func byTransferCount(rows []contact) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.Dir != b.Dir {
+			return a.Dir < b.Dir
+		}
+		if a.Transfers != b.Transfers {
+			return a.Transfers > b.Transfers
+		}
+		return a.Address < b.Address
+	})
 }
 
 // withRow adds to an address's label rows the one a list match stands for: one

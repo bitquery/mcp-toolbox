@@ -740,6 +740,8 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	var other otherResult
 	cpIn := cpInput{Addr: req.address, Asset: asset, W: req.w, FirstIn: row.firstIn, MinRaw: minRaw, DustRaw: dustRaw,
 		NativeDust: th.NativeDustUnits, NativeDustRaw: nativeDustRaw, EarlyDays: th.PassThroughDays, Limit: th.CounterpartyLimit}
+	var listsTooMany bool
+	cpIn.First, listsTooMany = m.lists.first(req.chain, req.chain == "bitcoin" || assets.mayExceed(int64(th.CounterpartyLimit)))
 	if req.chain == "bitcoin" {
 		edges, other, err = ex.counterpartiesBitcoin(ctx, cpIn)
 	} else if req.chain == "ethereum" {
@@ -750,8 +752,10 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	if err != nil {
 		return nil, err
 	}
+	cutListed := false
 	for _, d := range []direction{received, sent} {
 		if tot := edges.total[d]; tot.counterparties > int64(countDir(edges.rows, d)) {
+			cutListed = true
 			// View all lists every cut, with its amount, after the search.
 			if req.view != "all" {
 				// The ones past the limit were not looked up, for an entity or a flag.
@@ -784,9 +788,18 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 			}
 		}
 		if n := other.total[d]; n > int64(countContacts(other.rows, d)) {
+			cutListed = true
 			rep.Params.Cuts = append(rep.Params.Cuts, cutOut{Reason: "other_asset_counterparty_limit", Direction: d.String(), Counterparts: n - int64(countContacts(other.rows, d)),
 				Note: "counterparties in other assets with the fewest transfers were not looked up for labels or poisoning"})
 		}
+	}
+
+	switch {
+	case !cutListed:
+	case listsTooMany:
+		rep.Params.Notes = append(rep.Params.Notes, "the published sanctions lists hold more addresses of this chain than one read can ask for, so a listed counterparty past the counterparty limit is not matched")
+	case len(cpIn.First) > 0:
+		rep.Params.Notes = append(rep.Params.Notes, "of the counterparties found, those on a published sanctions list were looked up whatever their amount")
 	}
 
 	// 4. Labels of the target and every counterparty.

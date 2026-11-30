@@ -247,8 +247,10 @@ type cpInput struct {
 	NativeDustRaw *big.Int
 	EarlyDays     int
 	Limit         int
-	MaxRows       int64
-	MaxSecs       int
+	// First are addresses to look up whatever their rank (sanctionsLists).
+	First   []string
+	MaxRows int64
+	MaxSecs int
 }
 
 // confusables maps Cyrillic and Greek letters that look like Latin ones.
@@ -304,13 +306,13 @@ FROM (
   UNION ALL
 %[3]s
 )
-ORDER BY Dir, R DESC, if(R = 1, raw, toUInt256(n)) DESC, C
+ORDER BY Dir, R DESC, %[6]sif(R = 1, raw, toUInt256(n)) DESC, C
 LIMIT %[4]d BY Dir, R
 %[5]s
 FORMAT JSON`, tronB58("C"),
 		side("in", tronReceiver, "Transfer_Receiver", "Transfer_Sender", "toUInt256(0)"),
 		side("out", tronSender, "Transfer_Sender", "Transfer_Receiver", early),
-		in.Limit, settings(in.MaxRows, 4*in.Limit+10, in.MaxSecs))
+		in.Limit, settings(in.MaxRows, 4*in.Limit+10, in.MaxSecs), cpFirstTerm(in.First, tronRaw))
 }
 
 // labelsStatement reads the label rows of a batch of validated addresses.
