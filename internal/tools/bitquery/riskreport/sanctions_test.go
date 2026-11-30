@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -1190,18 +1191,22 @@ func TestSanctionsListSelf(t *testing.T) {
 	if sc := out["score"].(map[string]any); sc["value"] != float64(100) || sc["own_listing"] != float64(100) || sc["direct_floor_from"].(map[string]any)["counterparty"] != ofacSeven[0] {
 		t.Errorf("score: %v", sc)
 	}
-	if !strings.Contains(md, "found (Sanctions (self) +1 more)") || !strings.Contains(md, "`"+ofacSeven[0]+"`, ANOTHER PARTY") || !strings.Contains(doc, "the address itself is on a sanctions list") {
+	if !strings.Contains(md, "found (Sanctions, 4000.000000 (received); also the address itself)") || !strings.Contains(md, "`"+ofacSeven[0]+"`, ANOTHER PARTY") || !strings.Contains(doc, "the address itself is on a sanctions list") {
 		t.Errorf("markdown:\n%s\ncsv:\n%s", md, doc)
 	}
-	// Only a counterparty: nothing about the address itself.
+	// Only a counterparty: nothing about the address itself. A label of the
+	// address is not taken for a list.
 	other := writeLists(t, fileJSON(listJSON("OFAC SDN", "2026-10-16", rowJSON("tron", ofacSeven[0], "ANOTHER PARTY", ""))))
 	chain := contactChain(ofacSeven[0])
-	tool := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: {ofacRow()}}}, withLists(other))
-	if md := markdownOf(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}); strings.Contains(md, "The address itself is on") || strings.Contains(md, "(self)") {
-		t.Errorf("a label of the address is taken for a list:\n%s", md)
-	}
-	if doc := textOf(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}, "csv"); strings.Contains(doc, "address itself") {
-		t.Errorf("csv:\n%s", doc)
+	for i, rows := range []map[string][]map[string]any{nil, {at5Target: {ofacRow()}}} {
+		tool := newTestToolWith(t, chain, &fakeLabels{rows: rows}, withLists(other))
+		md, doc := markdownOf(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}), textOf(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}, "csv")
+		if strings.Contains(md, "The address itself is on") || strings.Contains(md, "the address itself, ") || strings.Contains(doc, "the address itself is on") {
+			t.Errorf("%v: a label of the address is taken for a list:\n%s\n%s", rows, md, doc)
+		}
+		if labelled := i == 1; strings.Contains(md, "also the address itself") != labelled || strings.Contains(doc, "address itself") != labelled {
+			t.Errorf("%v:\n%s\n%s", rows, md, doc)
+		}
 	}
 
 	// The flag does not depend on the direction or the view asked for.
@@ -1213,6 +1218,127 @@ func TestSanctionsListSelf(t *testing.T) {
 		edgeRow("out", plainSender, "4000000000", "4000000000", "4000000000", 1, [4]string{"1", "1", "4000000000", "4000000000"}, "aa")}}
 	st := newTestToolWith(t, sentOnly, &fakeLabels{}, withLists(path))
 	selfFlag(t, decode(t, invokeReport(t, st, sentOnly, map[string]any{"chain": "tron", "address": at5Target, "direction": "sent"})))
+}
+
+// TestOwnSanctionsLabelFlag: a label of a direct sanctions type on the reported
+// address itself raises the flag about it, without the lists and whatever the
+// counterparties are; it stays outside the score.
+func TestOwnSanctionsLabelFlag(t *testing.T) {
+	run := func(rows []map[string]any, p map[string]any) (map[string]any, string, string) {
+		chain := contactChain(plainSender)
+		tool := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: rows}}, func(*MethodConfig) {})
+		q := func() map[string]any {
+			o := map[string]any{"chain": "tron", "address": at5Target}
+			for k, v := range p {
+				o[k] = v
+			}
+			return o
+		}
+		return decode(t, invokeReport(t, tool, chain, q())), textOf(t, tool, chain, q(), "markdown"), textOf(t, tool, chain, q(), "csv")
+	}
+	out, md, doc := run([]map[string]any{ofacRow(), labelOf("cex-hot-wallet", "okx-hot-8", srcVerified)}, nil)
+	f := selfFlag(t, out)
+	if f == nil {
+		return
+	}
+	want := map[string]any{"address": at5Target, "direction": "self", "entity": "example-party", "entity_type": "Sanctions",
+		"label_value": "sanctioned-by-ofac-example-party", "label_source": "ofac", "label_source_class": "sanctions-list", "label_recorded_at": "2026-09-16 00:00:00",
+		"note": "the reported address itself carries this label; it is not part of the score, the direct floor or the attribution, which cover the funds it received and sent"}
+	if d := f["detail"].(map[string]any); !maps.Equal(d, want) {
+		t.Errorf("detail = %v\nwant     %v", d, want)
+	}
+	if ev, ok := f["evidence_txs"].([]any); !ok || len(ev) != 0 {
+		t.Errorf("evidence_txs = %v, want an empty list", f["evidence_txs"])
+	}
+	// Nothing else moves but what reads the flags.
+	if sc := out["score"].(map[string]any); sc["value"] != float64(45) || sc["direct_floor"] != float64(0) || sc["own_listing"] != nil || sc["formula"] != formulaText {
+		t.Errorf("score: %v", sc)
+	}
+	if st := out["at_a_glance"].(map[string]any)["flags_status"].(map[string]any)["direct_sanctions"]; st != "found" {
+		t.Errorf("flags_status.direct_sanctions = %v", st)
+	}
+	if out["exposure"] != noExposureFlagged {
+		t.Errorf("exposure = %v", out["exposure"])
+	}
+	if want := "- direct sanctions: found (Sanctions (self))\n" +
+		"  - the address itself: the label sanctioned-by-ofac-example-party (sanctions-list), recorded 2026-09-16 00:00:00 (not part of the score)\n" +
+		"- risky dust: not_found\n"; !strings.Contains(md, want) {
+		t.Errorf("markdown:\n%s\nwant\n%s", md, want)
+	}
+	if want := "flags found: direct_sanctions; the address itself carries a Sanctions label (sanctions-list), not part of the score"; !strings.Contains(doc, want) {
+		t.Errorf("csv:\n%s\nwant %q", doc, want)
+	}
+
+	// The other direct sanctions type, and the rows that are of none.
+	out, md, _ = run([]map[string]any{labelOf("sanctioned-entity", "israeli-seizure-order-aso-1", "israel-nbctf")}, nil)
+	if f := selfFlag(t, out); f != nil && f["detail"].(map[string]any)["entity_type"] != "Terrorism Financing" {
+		t.Errorf("detail = %v", f["detail"])
+	}
+	if !strings.Contains(md, "found (Terrorism Financing (self))") {
+		t.Errorf("markdown:\n%s", md)
+	}
+	for _, rows := range [][]map[string]any{nil, vendorRows(), {labelOf("cex-hot-wallet", "okx-hot-8", srcVerified)}} {
+		out, md, doc := run(rows, nil)
+		if fs := flagsOf(out, "direct_sanctions"); len(fs) != 0 || strings.Contains(md+doc, "address itself") || strings.Contains(md, "direct sanctions: found") {
+			t.Errorf("%v: flags %v\n%s", rows, fs, md)
+		}
+	}
+	// Beside sanctioned counterparties the headline keeps what it says of them:
+	// the amount and the direction of the first, and how many more.
+	two := contactChain(plainSender)
+	two.edges = []map[string]any{
+		edgeRow("in", plainSender, "4000000000", "4000000000", "3000000000", 2, [4]string{"2", "3", "5000000000", "5000000000"}, "aa"),
+		edgeRow("in", ofacSeven[0], "1000000000", "1000000000", "1000000000", 1, [4]string{"2", "3", "5000000000", "5000000000"}, "bb")}
+	two.assets = []map[string]any{usdtAssetRow("5000000000", "0", 3, 0)}
+	headline := func(rows map[string][]map[string]any) string {
+		tool := newTestToolWith(t, two, &fakeLabels{rows: rows}, func(*MethodConfig) {})
+		for _, l := range strings.Split(markdownOf(t, tool, two, map[string]any{"chain": "tron", "address": at5Target}), "\n") {
+			if strings.HasPrefix(l, "- direct sanctions: ") {
+				return l
+			}
+		}
+		return ""
+	}
+	one := map[string][]map[string]any{plainSender: {ofacRow()}}
+	both := map[string][]map[string]any{plainSender: {ofacRow()}, ofacSeven[0]: {ofacRow()}}
+	for _, c := range []struct {
+		rows map[string][]map[string]any
+		want string
+	}{
+		{one, "- direct sanctions: found (Sanctions, 4000.000000 (received))"},
+		{both, "- direct sanctions: found (Sanctions, 4000.000000 (received) +1 more)"},
+	} {
+		if got := headline(c.rows); got != c.want {
+			t.Errorf("headline %q, want %q", got, c.want)
+		}
+		c.rows[at5Target] = []map[string]any{ofacRow()}
+		if got, want := headline(c.rows), strings.TrimSuffix(c.want, ")")+"; also the address itself)"; got != want {
+			t.Errorf("headline %q, want %q", got, want)
+		}
+	}
+	// The flag does not depend on the direction or the view asked for.
+	for _, p := range []map[string]any{{"direction": "received"}, {"direction": "sent"}, {"view": "all"}} {
+		o, _, _ := run([]map[string]any{ofacRow()}, p)
+		selfFlag(t, o)
+	}
+	// The other chains.
+	eth := ethEdges("2500", "in", ethPlain, "2000000000000000000", "2000000000000000000")()
+	et := eqTool(t, eqFixture{chain: "ethereum", target: ethTarget}, eth, &fakeLabels{rows: map[string][]map[string]any{ethTarget: {ofacRow()}}}, func(*MethodConfig) {})
+	selfFlag(t, decode(t, invokeReport(t, et, eth, map[string]any{"chain": "ethereum", "address": ethTarget})))
+	btc := btcSampleChain()
+	bt := eqTool(t, eqFixture{chain: "bitcoin", target: btcTarget}, btc, &fakeLabels{rows: map[string][]map[string]any{btcTarget: {ofacRow()}}}, func(*MethodConfig) {})
+	selfFlag(t, decode(t, invokeReport(t, bt, btc, map[string]any{"chain": "bitcoin", "address": btcTarget})))
+
+	// On a list too: one flag, the list's.
+	path := writeLists(t, fileJSON(listJSON("OFAC SDN", "2026-10-16", rowJSON("tron", at5Target, "EXAMPLE PARTY", ""))))
+	chain := contactChain(plainSender)
+	tool := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: {ofacRow()}}}, withLists(path))
+	if f := selfFlag(t, decode(t, invokeReport(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}))); f != nil && f["detail"].(map[string]any)["list_source"] != "OFAC SDN" {
+		t.Errorf("detail = %v", f["detail"])
+	}
+	if md := markdownOf(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}); strings.Count(md, "the address itself") != 1 {
+		t.Errorf("markdown:\n%s", md)
+	}
 }
 
 // TestSanctionsListSelfScore: the term the address's own listing sets follows

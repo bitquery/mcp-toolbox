@@ -25,10 +25,10 @@ package riskreport
 // the flags, the same-entity rule and the search, at every hop. It does not go
 // through the label map (a list's text is a name, not a label value), and the
 // exchange guard never touches a direct sanctions type. Beside the row, a listed
-// reported address gets a flag about itself (selfFlag) and a term of the score
-// of its own (own_listing), which a label of its own does not set.
-// What this file adds to a finished report is detail: the lists a flag rests on
-// (annotate) and the identity of the data (describe).
+// reported address gets a flag about itself (selfFlag), as one with a sanctions
+// label of its own does, and a term of the score of its own (own_listing), which
+// a label does not set. What this file adds to a finished report is detail: the
+// lists a flag rests on (annotate) and the identity of the data (describe).
 //
 // A report never runs without the lists once the key is set. A mistake in the
 // block is a start-up error; a defect of the data file, whatever it is, leaves
@@ -76,6 +76,8 @@ const (
 	sanctionsListsRefusal = "the risk report is not available: the sanctions lists it is matched against could not be loaded, and a report without them is not given"
 	// selfNote says what the flag about the reported address itself does.
 	selfNote = "the reported address itself is on the list; its own listing sets own_listing in the score and is not part of the direct floor or the attribution, which cover the funds it received and sent"
+	// selfLabelNote says it of a flag that rests on a label of the address.
+	selfLabelNote = "the reported address itself carries this label; it is not part of the score, the direct floor or the attribution, which cover the funds it received and sent"
 	// selfDirection is the direction of that flag.
 	selfDirection = "self"
 	// maxListsBytes bounds how much of a wrongly configured path is read.
@@ -548,18 +550,40 @@ func (l *sanctionsLists) annotate(flags []flagOut, chain string) {
 }
 
 // selfFlag is the direct_sanctions flag about the reported address itself, when
-// a list names it. It has no counterparty, no amount and no transfer timing: it
-// is about the address, not about a transfer.
+// a list names it or, else, a label of its own is of a direct sanctions type.
+// It has no counterparty, no amount and no transfer timing: it is about the
+// address, not about a transfer.
 func (m *method) selfFlag(chain, addr string, own addressLabels) (flagOut, bool) {
 	on := m.lists.match(chain, addr)
-	if len(on) == 0 {
+	types := m.th.DirectSanctionsTypes
+	if len(on) > 0 {
+		types = []string{sanctionsListType}
+	}
+	hit, ok := m.firstTypeIn(own, types)
+	if !ok {
 		return flagOut{}, false
 	}
-	hit, _ := m.firstTypeIn(own, []string{sanctionsListType})
-	return flagOut{Type: "direct_sanctions", EvidenceTxs: []string{}, Detail: map[string]any{
-		"address": addr, "direction": selfDirection, "entity": displayEntity(attribution{Label: hit, Entity: m.rowEntity(hit.Row)}, addr),
-		"entity_type": sanctionsListType, "list_source": listNames(on), "sanctions_lists": slices.Clone(on), "note": selfNote,
-	}}, true
+	d := map[string]any{"address": addr, "direction": selfDirection,
+		"entity": displayEntity(attribution{Label: hit, Entity: m.rowEntity(hit.Row)}, addr), "entity_type": hit.Type}
+	if len(on) > 0 {
+		d["list_source"], d["sanctions_lists"], d["note"] = listNames(on), slices.Clone(on), selfNote
+	} else {
+		// The label is named as on a counterparty's flag.
+		d["label_value"], d["label_source"], d["label_source_class"] = hit.Row.Value, hit.Row.Source, m.rowClass(hit.Row)
+		d["label_recorded_at"], d["note"] = hit.Row.RecordedAt, selfLabelNote
+	}
+	return flagOut{Type: "direct_sanctions", EvidenceTxs: []string{}, Detail: d}, true
+}
+
+// ownSanctionsLabel is the detail of the flag about the reported address itself
+// that rests on a label; nil when there is none.
+func ownSanctionsLabel(fs []flagOut) map[string]any {
+	for _, f := range fs {
+		if f.Type == "direct_sanctions" && f.Detail["direction"] == selfDirection && f.Detail["label_value"] != nil {
+			return f.Detail
+		}
+	}
+	return nil
 }
 
 // selfLists are the lists that name the reported address itself.
@@ -630,9 +654,17 @@ func ownListLine(rep *reportOut) string {
 }
 
 // writeListMatches lists under a flag's headline the list matches its rows rest
-// on, the designation date beside the transfer times where a row has them.
+// on, the designation date beside the transfer times where a row has them, and
+// the reported address's own label when its flag rests on one.
 func writeListMatches(b *strings.Builder, fs []flagOut) {
 	var lines []string
+	if d := ownSanctionsLabel(fs); d != nil {
+		line := fmt.Sprintf("  - the address itself: the label %s (%v)", short(fmt.Sprint(d["label_value"])), d["label_source_class"])
+		if at, _ := d["label_recorded_at"].(string); at != "" {
+			line += ", recorded " + at
+		}
+		lines = append(lines, line+" (not part of the score)")
+	}
 	for _, f := range fs {
 		on, _ := f.Detail["sanctions_lists"].([]listMatch)
 		for _, lm := range on {

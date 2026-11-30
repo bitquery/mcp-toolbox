@@ -23,6 +23,7 @@ package riskreport
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -407,6 +408,12 @@ func flagHeadlineDetail(key string, fs []flagOut) string {
 	case "poisoning":
 		return fmt.Sprintf("%d look-alike(s)", intOf(fs[0].Detail["count"]))
 	case "direct_sanctions", "risky_dust", "other_asset_direct_risk":
+		// The flag about the address itself has no amount: beside others it is
+		// named after them.
+		self := ""
+		if rest := slices.DeleteFunc(slices.Clone(fs), func(f flagOut) bool { return f.Detail["direction"] == selfDirection }); len(rest) > 0 && len(rest) < len(fs) {
+			fs, self = rest, "; also the address itself"
+		}
 		d := fs[0].Detail
 		et, _ := d["entity_type"].(string)
 		dir, _ := d["direction"].(string)
@@ -421,7 +428,7 @@ func flagHeadlineDetail(key string, fs []flagOut) string {
 		if len(fs) > 1 {
 			s += fmt.Sprintf(" +%d more", len(fs)-1)
 		}
-		return s
+		return s + self
 	}
 	return ""
 }

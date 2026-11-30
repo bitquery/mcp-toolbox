@@ -435,9 +435,9 @@ func TestSanctionsListEqualsLabel(t *testing.T) {
 }
 
 // TestSanctionsListSubjectEqualsLabel: the reported address on a list gives the
-// report it has with an ofac label of its own, one flag and one term of the
-// score more. The flag shows in flags_status, and in the exposure line when
-// nothing else was found. The label does not set the term.
+// report it has with an ofac label of its own and one term of the score more,
+// which the label does not set. Each raises one flag about the address itself;
+// the flags differ in what they name, the list or the label.
 func TestSanctionsListSubjectEqualsLabel(t *testing.T) {
 	for _, f := range []eqFixture{
 		{name: "tron, an unlabelled counterparty", chain: "tron", target: at5Target, src: func() sources.Source { return contactChain(plainSender) }},
@@ -454,19 +454,21 @@ func TestSanctionsListSubjectEqualsLabel(t *testing.T) {
 		t.Run(f.name, func(t *testing.T) {
 			f.listed = f.target
 			list, label := eqRun(t, f, true, false), eqRun(t, f, false, true)
-			self := 0
-			flags := []any{}
-			for _, x := range list["flags"].([]any) {
-				if x.(map[string]any)["detail"].(map[string]any)["direction"] == "self" {
-					self++
-					continue
+			for _, out := range []map[string]any{list, label} {
+				self := 0
+				flags := []any{}
+				for _, x := range out["flags"].([]any) {
+					if x.(map[string]any)["detail"].(map[string]any)["direction"] == "self" {
+						self++
+						continue
+					}
+					flags = append(flags, x)
 				}
-				flags = append(flags, x)
+				if self != 1 {
+					t.Errorf("%d flags about the address itself, want 1: %v", self, out["flags"])
+				}
+				out["flags"] = flags
 			}
-			if self != 1 {
-				t.Errorf("%d flags about the address itself, want 1: %v", self, list["flags"])
-			}
-			list["flags"] = flags
 			ls, as := list["score"].(map[string]any), label["score"].(map[string]any)
 			if _, ok := as["own_listing"]; ok || ls["own_listing"] != float64(100) || ls["value"] != float64(100) {
 				t.Errorf("the score of a listed address %v, of a labelled one %v", ls, as)
@@ -476,13 +478,6 @@ func TestSanctionsListSubjectEqualsLabel(t *testing.T) {
 					delete(out["score"].(map[string]any), k)
 				}
 				delete(out["at_a_glance"].(map[string]any), "score")
-			}
-			for _, out := range []map[string]any{list, label} {
-				delete(out["params"].(map[string]any)["flags_status"].(map[string]any), "direct_sanctions")
-				delete(out["at_a_glance"].(map[string]any)["flags_status"].(map[string]any), "direct_sanctions")
-				if out["exposure"] == noExposure || out["exposure"] == noExposureFlagged {
-					out["exposure"] = "none"
-				}
 			}
 			for _, d := range eqDiff(eqNormal(t, list), eqNormal(t, label)) {
 				t.Errorf("the reports differ in %s", d)
