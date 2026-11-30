@@ -134,9 +134,9 @@ func ownLabelLine(s *summaryOut) string {
 	}
 	l := s.Labels
 	var parts []string
-	switch {
-	case l.Owner == "":
-	case l.Owner == l.OwnerType+" (unnamed) "+s.Address:
+	switch l.Owner {
+	case "":
+	case l.OwnerType + " (unnamed) " + s.Address:
 		parts = append(parts, l.OwnerType+" (unnamed)")
 	default:
 		parts = append(parts, fmt.Sprintf("%s (%s)", short(l.Owner), l.OwnerType))
