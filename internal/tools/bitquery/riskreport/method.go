@@ -174,22 +174,26 @@ type MethodConfig struct {
 }
 
 // ExchangeGuardConfig is the exchangeGuard block. On an address that carries a
-// typed row of one of HolderTypes (the exchange types), a typed row whose
-// label_type is in LabelTypes and whose source matches one of Sources (RE2) is
-// treated as evidence only: printed, never scored, never a floor, never a
-// branch stop. The label then says something about a customer of the exchange,
-// not about the exchange. Two things are never guarded, whatever the block
-// says: a row whose entity type is in thresholds.direct_sanctions_types, and a
-// row of a holder type itself.
+// typed row of one of HolderTypes (the exchange types) from a source of one of
+// HolderClasses (the label source classes trusted to say whose address it is: a
+// heuristic may take a customer's own wallet for an exchange's deposit address), a
+// typed row whose label_type is in LabelTypes and whose source matches one of
+// Sources (RE2) is treated as evidence only: printed, never scored, never a floor,
+// never a branch stop. The label then says something about a customer of the
+// exchange, not about the exchange. Two things are never guarded, whatever the
+// block says: a row whose entity type is in thresholds.direct_sanctions_types, and
+// a row of a holder type itself.
 type ExchangeGuardConfig struct {
-	HolderTypes []string `yaml:"holderTypes"`
-	LabelTypes  []string `yaml:"labelTypes"`
-	Sources     []string `yaml:"sources"`
+	HolderTypes   []string `yaml:"holderTypes"`
+	HolderClasses []string `yaml:"holderClasses"`
+	LabelTypes    []string `yaml:"labelTypes"`
+	Sources       []string `yaml:"sources"`
 }
 
 // compiledGuard is the compiled exchangeGuard block.
 type compiledGuard struct {
 	holder     map[string]bool
+	classes    map[string]bool
 	labelTypes map[string]bool
 	sources    []*regexp.Regexp
 }
@@ -199,10 +203,16 @@ func (m *method) compileGuard(g *ExchangeGuardConfig) (*compiledGuard, error) {
 	if g == nil {
 		return nil, nil
 	}
-	if len(g.HolderTypes) == 0 || len(g.LabelTypes) == 0 || len(g.Sources) == 0 {
-		return nil, fmt.Errorf("exchangeGuard needs holderTypes, labelTypes and sources")
+	if len(g.HolderTypes) == 0 || len(g.HolderClasses) == 0 || len(g.LabelTypes) == 0 || len(g.Sources) == 0 {
+		return nil, fmt.Errorf("exchangeGuard needs holderTypes, holderClasses, labelTypes and sources")
 	}
-	cg := &compiledGuard{holder: map[string]bool{}, labelTypes: map[string]bool{}}
+	cg := &compiledGuard{holder: map[string]bool{}, classes: map[string]bool{}, labelTypes: map[string]bool{}}
+	for _, c := range g.HolderClasses {
+		if !slices.ContainsFunc(m.sources, func(s compiledSource) bool { return s.class == c }) {
+			return nil, fmt.Errorf("exchangeGuard.holderClasses: %q is not a class of labelSources", c)
+		}
+		cg.classes[c] = true
+	}
 	for _, t := range g.HolderTypes {
 		if _, ok := m.profile[t]; !ok {
 			return nil, fmt.Errorf("exchangeGuard.holderTypes: %q is not in the profile", t)

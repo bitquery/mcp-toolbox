@@ -23,8 +23,10 @@ import (
 
 // The exchange guard: an outside provider's money-laundering label on an
 // address that also carries an exchange label is evidence, not an entity type.
-// The label rows below are the shapes read from the label directory on
-// 2026-11-30; the sources are the real source names.
+// The sources are real source names. Most label rows below are shapes read from
+// the label directory on 2026-11-30; a Kraken deposit read that day had its
+// exchange row from the deposit-sweep heuristic, and the cases that give it a
+// curated one are made up.
 
 const (
 	srcOnDemand  = "labels-query-service:metasleuth"
@@ -36,9 +38,10 @@ const (
 
 func withExchangeGuard(mc *MethodConfig) {
 	mc.ExchangeGuard = &ExchangeGuardConfig{
-		HolderTypes: []string{licenceUnknownType},
-		LabelTypes:  []string{"money-laundering"},
-		Sources:     []string{`^labels-(query-service|processor):metasleuth$`},
+		HolderTypes:   []string{licenceUnknownType},
+		HolderClasses: []string{"curated", "vendor"},
+		LabelTypes:    []string{"money-laundering"},
+		Sources:       []string{`^labels-(query-service|processor):metasleuth$`},
 	}
 }
 
@@ -86,13 +89,19 @@ func TestExchangeGuardClassify(t *testing.T) {
 			[]labelRow{row("cex-deposit-address", "okx-deposit", srcOnDemand), row("money-laundering", "money-laundering", srcOnDemand)},
 			"[Exchange (licence unknown) Illegal Service]", "[Exchange (licence unknown)]"},
 		{"batch rows of the provider are guarded too",
-			[]labelRow{row("cex-deposit-address", "kraken-deposit", srcSweep), row("money-laundering", "money-laundering", srcBatch)},
+			[]labelRow{row("cex-deposit-address", "kraken-deposit", srcVerified), row("money-laundering", "money-laundering", srcBatch)},
 			"[Exchange (licence unknown) Illegal Service]", "[Exchange (licence unknown)]"},
+		{"an exchange label of a heuristic alone does not hide the provider's label",
+			[]labelRow{row("cex-deposit-address", "kraken-deposit", srcSweep), row("money-laundering", "money-laundering", srcOnDemand)},
+			"[Exchange (licence unknown) Illegal Service]", "[Exchange (licence unknown) Illegal Service]"},
+		{"an exchange label of the community alone does not hide it either",
+			[]labelRow{row("cex-deposit-address", "kraken-deposit", "bitcoinabuse"), row("money-laundering", "money-laundering", srcOnDemand)},
+			"[Exchange (licence unknown) Illegal Service]", "[Exchange (licence unknown) Illegal Service]"},
 		{"an exchange labelled as laundering by our own workflow keeps its type",
 			[]labelRow{row("cex-hot-wallet", "huione-group-hot", srcSweep), row("money-laundering", "huione-group-hot", srcSweep)},
 			"[Exchange (licence unknown) Illegal Service]", "[Exchange (licence unknown) Illegal Service]"},
 		{"an issuer freeze beside the guarded row still types the address",
-			[]labelRow{row("cex-deposit-address", "kraken-deposit", srcSweep), row("issuer-blocked-usdt", "banned-by-usdt", srcIssuerBan),
+			[]labelRow{row("cex-deposit-address", "kraken-deposit", srcVerified), row("issuer-blocked-usdt", "banned-by-usdt", srcIssuerBan),
 				row("issuer-blocked-usdt", "banned-by-usdt", "labels-processor:banned"), row("money-laundering", "money-laundering", srcOnDemand)},
 			"[Exchange (licence unknown) Illegal Service Illegal Service Illegal Service]",
 			"[Exchange (licence unknown) Illegal Service Illegal Service]"},
@@ -128,6 +137,8 @@ func TestExchangeGuardClassify(t *testing.T) {
 func TestExchangeGuardConfigRefused(t *testing.T) {
 	for name, change := range map[string]func(*ExchangeGuardConfig){
 		"no sources":            func(g *ExchangeGuardConfig) { g.Sources = nil },
+		"no holder classes":     func(g *ExchangeGuardConfig) { g.HolderClasses = nil },
+		"unknown holder class":  func(g *ExchangeGuardConfig) { g.HolderClasses = []string{"no-such-class"} },
 		"unknown holder type":   func(g *ExchangeGuardConfig) { g.HolderTypes = []string{"No Such Type"} },
 		"sanctions as a holder": func(g *ExchangeGuardConfig) { g.HolderTypes = []string{"Sanctions"} },
 		"bad source pattern":    func(g *ExchangeGuardConfig) { g.Sources = []string{"("} },

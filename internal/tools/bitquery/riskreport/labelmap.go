@@ -88,7 +88,11 @@ func (m *method) classify(chain string, rows []labelRow) addressLabels {
 // row of a holder type are never guarded.
 func (m *method) applyExchangeGuard(a addressLabels) addressLabels {
 	g := m.guard
-	if g == nil || !slices.ContainsFunc(a.Types, func(l typedLabel) bool { return g.holder[l.Type] }) {
+	if g == nil {
+		return a
+	}
+	held := func(l typedLabel) bool { return g.holder[l.Type] && g.classes[m.sourceClass(l.Row.Source)] }
+	if !slices.ContainsFunc(a.Types, held) {
 		return a
 	}
 	kept := make([]typedLabel, 0, len(a.Types))
