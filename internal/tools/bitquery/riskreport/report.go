@@ -742,6 +742,8 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		if tot := edges.total[d]; tot.counterparties > int64(countDir(edges.rows, d)) {
 			// View all lists every cut, with its amount, after the search.
 			if req.view != "all" {
+				// The ones past the limit were not looked up, for an entity or a flag.
+				rep.Params.Complete = false
 				cut := cutOut{Reason: "counterparty_limit", Direction: d.String(), Counterparts: tot.counterparties - int64(countDir(edges.rows, d)),
 					Note: "the smallest counterparties were not looked up; their amounts are counted as unattributed"}
 				// Bitcoin reports only the direct view, so its cut amount is set here

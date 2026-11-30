@@ -145,7 +145,7 @@ func TestCSVGolden(t *testing.T) {
 	want := `Address,TDNbVbjmT4seJMfGUg37Zf3PYj2NvNxodf
 Owner,myexchange
 "Risk score, %",100
-Status,complete; view direct; flags found: direct_sanctions
+Status,partial; view direct; flags found: direct_sanctions
 First activity,2026-08-01 00:00:00
 Last activity,2026-09-08 08:00:03
 "Balance, USDT",86482.000000
