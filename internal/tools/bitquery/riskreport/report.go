@@ -114,8 +114,8 @@ type scoreOut struct {
 	// The counterparty that set the direct floor, so a score is never
 	// unexplained when the connections hold nothing above min_amount_usd.
 	DirectFloorFrom map[string]any `json:"direct_floor_from,omitempty"`
-	// OwnListing is what a sanctions list that names the reported address itself
-	// puts under the score; absent when none does.
+	// OwnListing is what a sanctions list that names the reported address itself,
+	// published or as a label, puts under the score; absent when none does.
 	OwnListing  *float64       `json:"own_listing,omitempty"`
 	Formula     string         `json:"formula"`
 	WeightsUsed map[string]any `json:"weights_used"`
@@ -885,8 +885,9 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		rep.Summary.Labels.OwnerType = at.Label.Type
 		rep.Summary.Labels.OtherTypes = at.OtherTypes
 	}
-	if f, ok := m.selfFlag(req.chain, req.address, own); ok {
-		rep.Flags = append(rep.Flags, f)
+	self, ownListing := m.selfFlag(req.chain, req.address, own, req.weights)
+	if self != nil {
+		rep.Flags = append(rep.Flags, *self)
 	}
 	for _, r := range append(slices.Clone(own.Attributes), own.Evidence...) {
 		tag := r.LabelType + ":" + r.Value
@@ -1201,11 +1202,10 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	rep.Summary.AttributedPct = round(100*ratio(totalAttributed, totalBase), 2)
 	rep.Score = scoreOut{Formula: formulaText, WeightsUsed: req.weights.used(), DirectFloor: round(directFloor, 2), DirectFloorFrom: floorFrom}
 	best := directFloor
-	if len(selfLists(rep)) > 0 {
-		f := max(req.weights.factor(sanctionsListType, received), req.weights.factor(sanctionsListType, sent))
-		v := round(f, 2)
+	if ownListing != nil {
+		v := round(*ownListing, 2)
 		rep.Score.OwnListing, rep.Score.Formula = &v, formulaListed
-		best = max(best, f)
+		best = max(best, *ownListing)
 	}
 	for _, d := range dirs {
 		if s, ok := req.weights.dirScore(amounts[d], d); ok {

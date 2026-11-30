@@ -1141,7 +1141,7 @@ func TestSanctionsListSelf(t *testing.T) {
 		sc["direct_floor"] != float64(0) || sc["direct_floor_from"] != nil || len(out["connections"].([]any)) != 0 {
 		t.Errorf("score: %v, connections %v", sc, out["connections"])
 	}
-	if f := out["score"].(map[string]any)["formula"].(string); !strings.Contains(f, "score = max(received_score, sent_score, direct_floor, own_listing)") || !strings.Contains(f, "own_listing = the weight of Sanctions") {
+	if f := out["score"].(map[string]any)["formula"].(string); !strings.Contains(f, "score = max(received_score, sent_score, direct_floor, own_listing)") || !strings.Contains(f, "own_listing = the weight of the direct sanctions type a sanctions list gives the address itself") {
 		t.Errorf("the formula does not name the term: %s", f)
 	}
 	if v := out["at_a_glance"].(map[string]any)["score"]; v != float64(100) {
@@ -1220,9 +1220,15 @@ func TestSanctionsListSelf(t *testing.T) {
 	selfFlag(t, decode(t, invokeReport(t, st, sentOnly, map[string]any{"chain": "tron", "address": at5Target, "direction": "sent"})))
 }
 
+// vendorSanctions is a sanctions label of a source that is no sanctions list.
+func vendorSanctions() map[string]any {
+	return labelOf("sanctioned-entity", "sanctioned-israel", "vendor-x")
+}
+
 // TestOwnSanctionsLabelFlag: a label of a direct sanctions type on the reported
 // address itself raises the flag about it, without the lists and whatever the
-// counterparties are; it stays outside the score.
+// counterparties are. A label of a sanctions-list source sets the term of the
+// score a published list does; any other stays outside the score.
 func TestOwnSanctionsLabelFlag(t *testing.T) {
 	run := func(rows []map[string]any, p map[string]any) (map[string]any, string, string) {
 		chain := contactChain(plainSender)
@@ -1243,15 +1249,15 @@ func TestOwnSanctionsLabelFlag(t *testing.T) {
 	}
 	want := map[string]any{"address": at5Target, "direction": "self", "entity": "example-party", "entity_type": "Sanctions",
 		"label_value": "sanctioned-by-ofac-example-party", "label_source": "ofac", "label_source_class": "sanctions-list", "label_recorded_at": "2026-09-16 00:00:00",
-		"note": "the reported address itself carries this label; it is not part of the score, the direct floor or the attribution, which cover the funds it received and sent"}
+		"note": "the reported address itself carries this label of a sanctions list; it sets own_listing in the score and is not part of the direct floor or the attribution, which cover the funds it received and sent"}
 	if d := f["detail"].(map[string]any); !maps.Equal(d, want) {
 		t.Errorf("detail = %v\nwant     %v", d, want)
 	}
 	if ev, ok := f["evidence_txs"].([]any); !ok || len(ev) != 0 {
 		t.Errorf("evidence_txs = %v, want an empty list", f["evidence_txs"])
 	}
-	// Nothing else moves but what reads the flags.
-	if sc := out["score"].(map[string]any); sc["value"] != float64(45) || sc["direct_floor"] != float64(0) || sc["own_listing"] != nil || sc["formula"] != formulaText {
+	if sc := out["score"].(map[string]any); sc["value"] != float64(100) || sc["own_listing"] != float64(100) || sc["received_score"] != float64(45) ||
+		sc["direct_floor"] != float64(0) || sc["formula"] != formulaListed {
 		t.Errorf("score: %v", sc)
 	}
 	if st := out["at_a_glance"].(map[string]any)["flags_status"].(map[string]any)["direct_sanctions"]; st != "found" {
@@ -1261,12 +1267,84 @@ func TestOwnSanctionsLabelFlag(t *testing.T) {
 		t.Errorf("exposure = %v", out["exposure"])
 	}
 	if want := "- direct sanctions: found (Sanctions (self))\n" +
-		"  - the address itself: the label sanctioned-by-ofac-example-party (sanctions-list), recorded 2026-09-16 00:00:00 (not part of the score)\n" +
+		"  - the address itself: the label sanctioned-by-ofac-example-party (sanctions-list), recorded 2026-09-16 00:00:00 (own_listing in the score)\n" +
 		"- risky dust: not_found\n"; !strings.Contains(md, want) {
 		t.Errorf("markdown:\n%s\nwant\n%s", md, want)
 	}
-	if want := "flags found: direct_sanctions; the address itself carries a Sanctions label (sanctions-list), not part of the score"; !strings.Contains(doc, want) {
+	if want := "score = max(received 45.00, sent n/a, direct_floor 0.00, own_listing 100.00) = 100.0\n\n" +
+		"Own label of the address (only its sanctions listing, the next line, is part of the score; the rest covers the funds it received and sent): example-party (Sanctions); also Exchange (licence unknown).\n\n" +
+		"The address itself carries a label of a sanctions list (own_listing 100.00 in the score): sanctioned-by-ofac-example-party, recorded 2026-09-16 00:00:00.\n\n"; !strings.Contains(md, want) {
+		t.Errorf("markdown:\n%s\nwant\n%s", md, want)
+	}
+	if want := "flags found: direct_sanctions; the address itself carries a Sanctions label (sanctions-list), own_listing 100 in the score"; !strings.Contains(doc, want) {
 		t.Errorf("csv:\n%s\nwant %q", doc, want)
+	}
+
+	// Of a source that is no sanctions list: the flag, outside the score.
+	for _, src := range []struct{ source, class string }{{"vendor-x", "vendor"}, {"bitcoinabuse", "community"}, {srcVerified, "curated"}, {"cex-heuristic", "heuristic"}} {
+		out, md, doc := run([]map[string]any{labelOf("sanctioned-entity", "sanctioned-israel", src.source)}, nil)
+		f := selfFlag(t, out)
+		if f == nil {
+			continue
+		}
+		d := f["detail"].(map[string]any)
+		if d["label_source_class"] != src.class || d["note"] != "the reported address itself carries this label; it is not part of the score, the direct floor or the attribution, which cover the funds it received and sent" {
+			t.Errorf("%s: detail %v", src.source, d)
+		}
+		if sc := out["score"].(map[string]any); sc["value"] != float64(45) || sc["own_listing"] != nil || sc["formula"] != formulaText {
+			t.Errorf("%s: score %v", src.source, sc)
+		}
+		if !strings.Contains(md, "the label sanctioned-israel ("+src.class+"), recorded 2026-05-01 00:00:00 (not part of the score)\n") ||
+			!strings.Contains(md, "Own label of the address (not part of the score, which covers the funds it received and sent): ") || strings.Contains(md+doc, "own_listing") {
+			t.Errorf("%s: markdown\n%s", src.source, md)
+		}
+		if want := "the address itself carries a Sanctions label (" + src.class + "), not part of the score"; !strings.Contains(doc, want) {
+			t.Errorf("%s: csv\n%s", src.source, doc)
+		}
+	}
+	// The other direct sanctions type of such a source.
+	out, md, _ = run([]map[string]any{labelOf("terrorist", "terrorist-example", "vendor-x")}, nil)
+	if f := selfFlag(t, out); f != nil && f["detail"].(map[string]any)["entity_type"] != "Terrorism Financing" {
+		t.Errorf("detail %v", f["detail"])
+	}
+	if sc := out["score"].(map[string]any); sc["value"] != float64(45) || sc["own_listing"] != nil || !strings.Contains(md, "found (Terrorism Financing (self))") {
+		t.Errorf("score %v\n%s", sc, md)
+	}
+	// The row that scores is the one the flag names.
+	seizure := labelOf("sanctioned-entity", "israeli-seizure-order-aso-1", "israel-nbctf")
+	out, md, _ = run([]map[string]any{vendorSanctions(), seizure}, nil)
+	if f := selfFlag(t, out); f != nil {
+		if d := f["detail"].(map[string]any); d["entity_type"] != "Terrorism Financing" || d["label_source"] != "israel-nbctf" {
+			t.Errorf("detail %v", d)
+		}
+	}
+	if sc := out["score"].(map[string]any); sc["own_listing"] != float64(100) || !strings.Contains(md, "(own_listing 100.00 in the score): israeli-seizure-order-aso-1") {
+		t.Errorf("score %v\n%s", sc, md)
+	}
+	// Of two such rows the one that weighs more under the weights in force.
+	for _, c := range []struct {
+		weights    map[string]any
+		want       string
+		own, value float64
+	}{
+		{map[string]any{}, "Sanctions", 100, 100},
+		{map[string]any{"Sanctions": map[string]any{"weight": 0}}, "Terrorism Financing", 100, 100},
+		{map[string]any{"Terrorism Financing": map[string]any{"weight": 0}}, "Sanctions", 100, 100},
+		{map[string]any{"Sanctions": map[string]any{"weight": 0}, "Terrorism Financing": map[string]any{"weight": 60, "receiving": "None"}}, "Terrorism Financing", 60, 60},
+	} {
+		chain := contactChain(plainSender)
+		tool := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: {seizure, ofacRow()}}}, func(*MethodConfig) {})
+		rep, err := tool.run(context.Background(), map[string]any{"chain": "tron", "address": at5Target, "format": "json", "weights": c.weights})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := decode(t, rep)
+		if sc := o["score"].(map[string]any); sc["own_listing"] != c.own || sc["value"] != c.value {
+			t.Errorf("%v: score %v", c.weights, sc)
+		}
+		if f := selfFlag(t, o); f != nil && f["detail"].(map[string]any)["entity_type"] != c.want {
+			t.Errorf("%v: detail %v", c.weights, f["detail"])
+		}
 	}
 
 	// The other direct sanctions type, and the rows that are of none.
@@ -1277,10 +1355,14 @@ func TestOwnSanctionsLabelFlag(t *testing.T) {
 	if !strings.Contains(md, "found (Terrorism Financing (self))") {
 		t.Errorf("markdown:\n%s", md)
 	}
-	for _, rows := range [][]map[string]any{nil, vendorRows(), {labelOf("cex-hot-wallet", "okx-hot-8", srcVerified)}} {
+	for _, rows := range [][]map[string]any{nil, vendorRows(), {labelOf("cex-hot-wallet", "okx-hot-8", srcVerified)},
+		{labelOf("sanctioned-entity", "sanctioned-entity-okx", "ofac")}, {labelOf("mixer", "tornado-cash", "ofac")}, {labelOf("scam", "scam-x", "ofac")}} {
 		out, md, doc := run(rows, nil)
 		if fs := flagsOf(out, "direct_sanctions"); len(fs) != 0 || strings.Contains(md+doc, "address itself") || strings.Contains(md, "direct sanctions: found") {
 			t.Errorf("%v: flags %v\n%s", rows, fs, md)
+		}
+		if sc := out["score"].(map[string]any); sc["value"] != float64(45) || sc["own_listing"] != nil {
+			t.Errorf("%v: score %v", rows, sc)
 		}
 	}
 	// Beside sanctioned counterparties the headline keeps what it says of them:
@@ -1336,8 +1418,50 @@ func TestOwnSanctionsLabelFlag(t *testing.T) {
 	if f := selfFlag(t, decode(t, invokeReport(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}))); f != nil && f["detail"].(map[string]any)["list_source"] != "OFAC SDN" {
 		t.Errorf("detail = %v", f["detail"])
 	}
-	if md := markdownOf(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}); strings.Count(md, "the address itself") != 1 {
+	if md := markdownOf(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}); strings.Count(md, "the address itself") != 1 || strings.Contains(md, "carries a label") {
 		t.Errorf("markdown:\n%s", md)
+	}
+	if sc := decode(t, invokeReport(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target}))["score"].(map[string]any); sc["own_listing"] != float64(100) || sc["value"] != float64(100) {
+		t.Errorf("score %v", sc)
+	}
+	// On a list that the weights make 0, beside a label of another type: the label
+	// sets the term and is named with the list.
+	st := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: {seizure}}}, withLists(path))
+	zero := func(format string) any {
+		res, err := st.run(context.Background(), map[string]any{"chain": "tron", "address": at5Target, "format": format, "weights": map[string]any{"Sanctions": map[string]any{"weight": 0}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	zo := decode(t, zero("json"))
+	if sc := zo["score"].(map[string]any); sc["own_listing"] != float64(100) {
+		t.Errorf("score %v", sc)
+	}
+	if f := selfFlag(t, zo); f != nil {
+		if d := f["detail"].(map[string]any); d["entity_type"] != "Terrorism Financing" || d["list_source"] != "OFAC SDN" || d["label_value"] != "israeli-seizure-order-aso-1" || d["label_source"] != "israel-nbctf" {
+			t.Errorf("detail %v", d)
+		}
+	}
+	for _, want := range []string{
+		"The address itself is on a sanctions list (own_listing 100.00 in the score): OFAC SDN as of 2026-10-16 (EXAMPLE PARTY); the label israeli-seizure-order-aso-1, recorded 2026-05-01 00:00:00.\n",
+		"  - the address itself: the label israeli-seizure-order-aso-1 (sanctions-list), recorded 2026-05-01 00:00:00 (own_listing in the score)\n" +
+			"  - on the OFAC SDN list as of 2026-10-16: the address itself, EXAMPLE PARTY (own_listing in the score)\n",
+	} {
+		if md := zero("markdown").(tools.TextResult).Text; !strings.Contains(md, want) {
+			t.Errorf("markdown:\n%s\nwant\n%s", md, want)
+		}
+	}
+	// Under the profile's own weights the list is enough, and alone named.
+	if f := selfFlag(t, decode(t, invokeReport(t, st, chain, map[string]any{"chain": "tron", "address": at5Target}))); f != nil {
+		if d := f["detail"].(map[string]any); d["entity_type"] != "Sanctions" || d["label_value"] != nil {
+			t.Errorf("detail %v", d)
+		}
+	}
+	// On a list beside a label that is no sanctions list's: the list scores.
+	vt := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: {vendorSanctions()}}}, withLists(path))
+	if sc := decode(t, invokeReport(t, vt, chain, map[string]any{"chain": "tron", "address": at5Target}))["score"].(map[string]any); sc["own_listing"] != float64(100) {
+		t.Errorf("score %v", sc)
 	}
 }
 
@@ -1366,7 +1490,8 @@ func TestSanctionsListSelfScore(t *testing.T) {
 	}{
 		{"the default profile", nil, 100, 100},
 		{"a weight of 0", map[string]any{"weight": 0}, 0, 45},
-		{"the higher of the two levels", map[string]any{"receiving": "None", "sending": "Medium"}, 60, 60},
+		{"the higher of the two levels, sending", map[string]any{"receiving": "None", "sending": "Medium"}, 60, 60},
+		{"the higher of the two levels, receiving", map[string]any{"receiving": "Medium", "sending": "None"}, 60, 60},
 		{"below what the counterparties give", map[string]any{"weight": 30}, 30, 45},
 	} {
 		p := map[string]any{}
@@ -1407,11 +1532,12 @@ func TestSanctionsListSelfScore(t *testing.T) {
 		t.Errorf("score: %v", sc)
 	}
 
-	// Every other report: no term, and today's formula and texts.
+	// Every other report: no term, and today's formula and texts. A sanctions label
+	// of a source that is no sanctions list does not set it.
 	chain := contactChain(plainSender)
 	other := writeLists(t, fileJSON(listJSON("OFAC SDN", "2026-10-16", rowJSON("tron", ofacSeven[0], "ANOTHER PARTY", ""))))
 	for _, mut := range []func(*MethodConfig){withLists(other), func(*MethodConfig) {}} {
-		ot := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: {ofacRow()}}}, mut)
+		ot := newTestToolWith(t, chain, &fakeLabels{rows: map[string][]map[string]any{at5Target: {vendorSanctions()}}}, mut)
 		o := decode(t, invokeReport(t, ot, chain, map[string]any{"chain": "tron", "address": at5Target}))["score"].(map[string]any)
 		if _, ok := o["own_listing"]; ok || o["formula"] != formulaText || o["value"] != float64(45) {
 			t.Errorf("score: %v", o)

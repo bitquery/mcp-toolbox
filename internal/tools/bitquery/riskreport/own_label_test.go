@@ -66,11 +66,11 @@ func labelOf(typ, value, source string) map[string]any {
 	return map[string]any{"label_type": typ, "label_value": value, "source": source, "recorded_at": "2026-05-01 00:00:00"}
 }
 
-// A report on an address that is itself sanctioned says so in the text, beside
-// the score and outside it.
+// A report on an address that a label calls sanctioned says so in the text, beside
+// the score and, the label being no sanctions list's, outside it.
 func TestMarkdownPrintsOwnLabel(t *testing.T) {
 	own := []map[string]any{
-		labelOf("sanctioned-entity", "sanctioned-xinbi-guarantee", "ofac"),
+		labelOf("sanctioned-entity", "sanctioned-xinbi-guarantee", "vendor-x"),
 		labelOf("issuer-blocked-usdt", "banned-by-usdt", "workflow:stablecoin-issuer-ban-v1"),
 		labelOf("risk-flag", "risk-flag-xinbi-guarantee", "vendor-x"),
 	}
@@ -91,7 +91,7 @@ func TestMarkdownPrintsOwnLabel(t *testing.T) {
 	// changes the flag about the address itself and what points at the flags.
 	plain := ownLabelMarkdown(t, nil)
 	rest := strings.NewReplacer(line+"\n\n", "",
-		"- direct sanctions: found (Sanctions (self))\n  - the address itself: the label sanctioned-xinbi-guarantee (sanctions-list), recorded 2026-05-01 00:00:00 (not part of the score)\n", "- direct sanctions: not_found\n",
+		"- direct sanctions: found (Sanctions (self))\n  - the address itself: the label sanctioned-xinbi-guarantee (vendor), recorded 2026-05-01 00:00:00 (not part of the score)\n", "- direct sanctions: not_found\n",
 		noExposureFlagged, noExposure).Replace(md)
 	if rest != plain {
 		t.Errorf("the own label changed more than its own line and flag:\n--- labelled\n%s\n--- unlabelled\n%s", md, plain)
@@ -147,9 +147,9 @@ func TestMarkdownOwnLabelIsBounded(t *testing.T) {
 }
 
 // In the json report the labels stay where they were and the score is that of
-// an unlabelled address.
+// an unlabelled address, the label being no sanctions list's.
 func TestOwnLabelLeavesJSONAlone(t *testing.T) {
-	out := decode(t, ownLabelReport(t, "json", []map[string]any{labelOf("sanctioned-entity", "sanctioned-xinbi-guarantee", "ofac")}))
+	out := decode(t, ownLabelReport(t, "json", []map[string]any{labelOf("sanctioned-entity", "sanctioned-xinbi-guarantee", "vendor-x")}))
 	l := out["summary"].(map[string]any)["labels"].(map[string]any)
 	if len(l) != 3 || l["owner"] != "xinbi-guarantee" || l["owner_type"] != "Sanctions" || l["tags"] == nil {
 		t.Errorf("summary.labels = %v", l)

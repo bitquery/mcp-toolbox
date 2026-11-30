@@ -54,8 +54,14 @@ const formulaText = "level factor d: High 1.0, Medium 0.6, Low 0.3, None 0 (as i
 // formulaListed is formulaText in a report on an address that a sanctions list
 // names.
 var formulaListed = strings.Replace(formulaText, "score = max(received_score, sent_score, direct_floor). ",
-	"own_listing = the weight of "+sanctionsListType+" * the higher of its receiving and sending level factors: a published sanctions list names the address itself. "+
+	"own_listing = the weight of the direct sanctions type a sanctions list gives the address itself * the higher of the type's receiving and sending level factors (of several types the highest). "+
 		"score = max(received_score, sent_score, direct_floor, own_listing). ", 1)
+
+// ownFactor is the weight of a type times the higher of its two levels: what an
+// address of that type puts under its own score, which is about no direction.
+func (w weights) ownFactor(typ string) float64 {
+	return max(w.factor(typ, received), w.factor(typ, sent))
+}
 
 // weights are the profile in force for one report: the configured profile with
 // the caller's override merged in.

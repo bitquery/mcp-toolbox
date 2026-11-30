@@ -24,11 +24,11 @@ package riskreport
 // labels treats it as it treats an ofac row: the attribution, the direct floor,
 // the flags, the same-entity rule and the search, at every hop. It does not go
 // through the label map (a list's text is a name, not a label value), and the
-// exchange guard never touches a direct sanctions type. Beside the row, a listed
-// reported address gets a flag about itself (selfFlag), as one with a sanctions
-// label of its own does, and a term of the score of its own (own_listing), which
-// a label does not set. What this file adds to a finished report is detail: the
-// lists a flag rests on (annotate) and the identity of the data (describe).
+// exchange guard never touches a direct sanctions type. A listed reported address
+// gets a flag about itself and a term of the score (selfFlag), as one with a label
+// of a sanctions-list source does. What this file adds to a finished report is
+// detail: the lists a flag rests on (annotate) and the identity of the data
+// (describe).
 //
 // A report never runs without the lists once the key is set. A mistake in the
 // block is a start-up error; a defect of the data file, whatever it is, leaves
@@ -77,8 +77,10 @@ const (
 	sanctionsListsRefusal = "the risk report is not available: the sanctions lists it is matched against could not be loaded, and a report without them is not given"
 	// selfNote says what the flag about the reported address itself does.
 	selfNote = "the reported address itself is on the list; its own listing sets own_listing in the score and is not part of the direct floor or the attribution, which cover the funds it received and sent"
-	// selfLabelNote says it of a flag that rests on a label of the address.
-	selfLabelNote = "the reported address itself carries this label; it is not part of the score, the direct floor or the attribution, which cover the funds it received and sent"
+	// selfLabelNote and selfOtherLabelNote say it of a flag that rests on a label of
+	// the address, of a sanctions-list source and of any other.
+	selfLabelNote      = "the reported address itself carries this label of a sanctions list; it sets own_listing in the score and is not part of the direct floor or the attribution, which cover the funds it received and sent"
+	selfOtherLabelNote = "the reported address itself carries this label; it is not part of the score, the direct floor or the attribution, which cover the funds it received and sent"
 	// selfDirection is the direction of that flag.
 	selfDirection = "self"
 	// maxListsBytes bounds how much of a wrongly configured path is read.
@@ -626,29 +628,49 @@ func (l *sanctionsLists) annotate(flags []flagOut, chain string) {
 }
 
 // selfFlag is the direct_sanctions flag about the reported address itself, when
-// a list names it or, else, a label of its own is of a direct sanctions type.
-// It has no counterparty, no amount and no transfer timing: it is about the
-// address, not about a transfer.
-func (m *method) selfFlag(chain, addr string, own addressLabels) (flagOut, bool) {
+// a list names it or a label of its own is of a direct sanctions type, and the
+// term of the score it sets; nil when there is none. Only a sanctions list sets
+// the term, published or as a label of a sanctions-list source: any other label
+// is a third party's word about the address. The row that sets it is the one the
+// flag names. The flag has no counterparty, no amount and no transfer timing: it
+// is about the address, not about a transfer.
+func (m *method) selfFlag(chain, addr string, own addressLabels, w weights) (*flagOut, *float64) {
+	var term *float64
+	var hit typedLabel
+	for _, typ := range m.th.DirectSanctionsTypes {
+		l, ok := m.firstTypeIn(own, []string{typ})
+		// Within a type a row of a sanctions-list source comes first.
+		if !ok || m.rowClass(l.Row) != sanctionsListClass {
+			continue
+		}
+		if f := w.ownFactor(typ); term == nil || f > *term {
+			term, hit = &f, l
+		}
+	}
+	if term == nil {
+		var ok bool
+		if hit, ok = m.firstTypeIn(own, m.th.DirectSanctionsTypes); !ok {
+			return nil, nil
+		}
+	}
 	on := m.lists.match(chain, addr)
-	types := m.th.DirectSanctionsTypes
-	if len(on) > 0 {
-		types = []string{sanctionsListType}
-	}
-	hit, ok := m.firstTypeIn(own, types)
-	if !ok {
-		return flagOut{}, false
-	}
 	d := map[string]any{"address": addr, "direction": selfDirection,
 		"entity": displayEntity(attribution{Label: hit, Entity: m.rowEntity(hit.Row)}, addr), "entity_type": hit.Type}
-	if len(on) > 0 {
+	switch {
+	case len(on) > 0:
 		d["list_source"], d["sanctions_lists"], d["note"] = listNames(on), slices.Clone(on), selfNote
-	} else {
-		// The label is named as on a counterparty's flag.
-		d["label_value"], d["label_source"], d["label_source_class"] = hit.Row.Value, hit.Row.Source, m.rowClass(hit.Row)
-		d["label_recorded_at"], d["note"] = hit.Row.RecordedAt, selfLabelNote
+	case term != nil:
+		d["note"] = selfLabelNote
+	default:
+		d["note"] = selfOtherLabelNote
 	}
-	return flagOut{Type: "direct_sanctions", EvidenceTxs: []string{}, Detail: d}, true
+	// The label is named as on a counterparty's flag; beside the lists only when it
+	// is what sets the term, which takes weights that rank its type above theirs.
+	if len(on) == 0 || hit.Type != sanctionsListType {
+		d["label_value"], d["label_source"], d["label_source_class"] = hit.Row.Value, hit.Row.Source, m.rowClass(hit.Row)
+		d["label_recorded_at"] = hit.Row.RecordedAt
+	}
+	return &flagOut{Type: "direct_sanctions", EvidenceTxs: []string{}, Detail: d}, term
 }
 
 // ownSanctionsLabel is the detail of the flag about the reported address itself
@@ -711,9 +733,9 @@ func listEntry(lm listMatch) string {
 	return strings.Join(parts, ", ")
 }
 
-// ownListLine says that the reported address itself is listed; "" when it is
-// not. It is printed beside the score, after the own-label line, with what it
-// puts under it.
+// ownListLine says that a sanctions list names the reported address itself; ""
+// when none does. It is printed beside the score, after the own-label line, with
+// what it puts under it.
 func ownListLine(rep *reportOut) string {
 	var parts []string
 	for _, lm := range selfLists(rep) {
@@ -723,10 +745,27 @@ func ownListLine(rep *reportOut) string {
 		}
 		parts = append(parts, part)
 	}
-	if len(parts) == 0 {
-		return ""
+	d := ownSanctionsLabel(rep.Flags)
+	if len(parts) > 0 {
+		if d != nil {
+			parts = append(parts, "the label "+ownLabelText(d, ""))
+		}
+		return fmt.Sprintf("The address itself is on a sanctions list (own_listing %.2f in the score): %s.", *rep.Score.OwnListing, strings.Join(parts, "; "))
 	}
-	return fmt.Sprintf("The address itself is on a sanctions list (own_listing %.2f in the score): %s.", *rep.Score.OwnListing, strings.Join(parts, "; "))
+	if d != nil && rep.Score.OwnListing != nil {
+		return fmt.Sprintf("The address itself carries a label of a sanctions list (own_listing %.2f in the score): %s.", *rep.Score.OwnListing, ownLabelText(d, ""))
+	}
+	return ""
+}
+
+// ownLabelText is the label of ownSanctionsLabel in words: its value, what is
+// said after it, and when it was recorded, if it says.
+func ownLabelText(d map[string]any, after string) string {
+	s := short(fmt.Sprint(d["label_value"])) + after
+	if at, _ := d["label_recorded_at"].(string); at != "" {
+		s += ", recorded " + at
+	}
+	return s
 }
 
 // writeListMatches lists under a flag's headline the list matches its rows rest
@@ -735,11 +774,11 @@ func ownListLine(rep *reportOut) string {
 func writeListMatches(b *strings.Builder, fs []flagOut) {
 	var lines []string
 	if d := ownSanctionsLabel(fs); d != nil {
-		line := fmt.Sprintf("  - the address itself: the label %s (%v)", short(fmt.Sprint(d["label_value"])), d["label_source_class"])
-		if at, _ := d["label_recorded_at"].(string); at != "" {
-			line += ", recorded " + at
+		scored := "not part of the score"
+		if d["label_source_class"] == sanctionsListClass {
+			scored = "own_listing in the score"
 		}
-		lines = append(lines, line+" (not part of the score)")
+		lines = append(lines, fmt.Sprintf("  - the address itself: the label %s (%s)", ownLabelText(d, fmt.Sprintf(" (%v)", d["label_source_class"])), scored))
 	}
 	for _, f := range fs {
 		on, _ := f.Detail["sanctions_lists"].([]listMatch)

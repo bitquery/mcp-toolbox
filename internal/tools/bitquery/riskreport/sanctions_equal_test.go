@@ -435,9 +435,9 @@ func TestSanctionsListEqualsLabel(t *testing.T) {
 }
 
 // TestSanctionsListSubjectEqualsLabel: the reported address on a list gives the
-// report it has with an ofac label of its own and one term of the score more,
-// which the label does not set. Each raises one flag about the address itself;
-// the flags differ in what they name, the list or the label.
+// report it has with an ofac label of its own, the term of the score included.
+// Each raises one flag about the address itself; the flags differ in what they
+// name, the list or the label.
 func TestSanctionsListSubjectEqualsLabel(t *testing.T) {
 	for _, f := range []eqFixture{
 		{name: "tron, an unlabelled counterparty", chain: "tron", target: at5Target, src: func() sources.Source { return contactChain(plainSender) }},
@@ -469,15 +469,8 @@ func TestSanctionsListSubjectEqualsLabel(t *testing.T) {
 				}
 				out["flags"] = flags
 			}
-			ls, as := list["score"].(map[string]any), label["score"].(map[string]any)
-			if _, ok := as["own_listing"]; ok || ls["own_listing"] != float64(100) || ls["value"] != float64(100) {
-				t.Errorf("the score of a listed address %v, of a labelled one %v", ls, as)
-			}
-			for _, out := range []map[string]any{list, label} {
-				for _, k := range []string{"value", "own_listing", "formula"} {
-					delete(out["score"].(map[string]any), k)
-				}
-				delete(out["at_a_glance"].(map[string]any), "score")
+			if sc := list["score"].(map[string]any); sc["own_listing"] != float64(100) || sc["value"] != float64(100) {
+				t.Errorf("score %v", sc)
 			}
 			for _, d := range eqDiff(eqNormal(t, list), eqNormal(t, label)) {
 				t.Errorf("the reports differ in %s", d)
