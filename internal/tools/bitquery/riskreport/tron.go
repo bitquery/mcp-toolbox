@@ -313,7 +313,15 @@ FORMAT JSON`, tronB58("C"),
 		in.Limit, settings(in.MaxRows, 4*in.Limit+10, in.MaxSecs))
 }
 
-// labelsStatement reads the label rows of a batch of validated addresses.
+// labelResultCap is the most label rows one statement may return. It is the
+// statement's own, so no profile of the labels source can cut an answer short
+// ('break' ends one at a block boundary, with no error). It leaves room for 25
+// rows per address of a full batch and stays under the 65,409 rows a cut answer
+// was measured to hold, one block, so a refusal should come before any row does.
+const labelResultCap = 50_000
+
+// labelsStatement reads the label rows of a batch of validated addresses. An
+// answer over labelResultCap is refused whole, never cut: labelRows splits it.
 func labelsStatement(chain string, addrs []string, maxRows int64, maxSeconds int) string {
 	quoted := make([]string, len(addrs))
 	for i, a := range addrs {
@@ -324,8 +332,8 @@ FROM directory.labels
 WHERE chain = '%s' AND address IN (%s)
 GROUP BY address, label_type, label_value, source
 ORDER BY address, label_type, label_value, source
-SETTINGS max_rows_to_read = %d, read_overflow_mode = 'throw', max_execution_time = %d, %s`,
-		chain, strings.Join(quoted, ", "), maxRows, maxSeconds, stopSettings)
+%s`,
+		chain, strings.Join(quoted, ", "), settings(maxRows, labelResultCap, maxSeconds))
 }
 
 // The statements of the multi-hop search. Every address set is a literal

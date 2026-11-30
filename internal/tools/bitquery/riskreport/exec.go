@@ -23,6 +23,7 @@ package riskreport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/googleapis/mcp-toolbox/internal/bitquerylabels"
 	"github.com/googleapis/mcp-toolbox/internal/tools/bitquery/chainexec"
+	"github.com/googleapis/mcp-toolbox/internal/util"
 )
 
 type executor struct {
@@ -42,6 +44,8 @@ type executor struct {
 	// labels-query-service; refreshSet says it was read from the hook.
 	refreshLeft int
 	refreshSet  bool
+	// labelSplits is how many refused label batches this report has split.
+	labelSplits int
 	// btc is the Bitcoin scratch: the receipt and spend transactions
 	// assetsBitcoin read, which counterpartiesBitcoin consumes (nil off Bitcoin).
 	btc *btcState
@@ -411,33 +415,66 @@ func (e *executor) labelRows(ctx context.Context, chain string, addrs []string) 
 	e.refreshLabels(ctx, chain, uniq)
 	out := map[string][]labelRow{}
 	for i := 0; i < len(uniq); i += e.th.LabelBatch {
-		batch := uniq[i:min(i+e.th.LabelBatch, len(uniq))]
-		if err := e.mayStart(ctx, "labels"); err != nil {
+		if err := e.readLabels(ctx, chain, uniq[i:min(i+e.th.LabelBatch, len(uniq))], out); err != nil {
 			return nil, err
-		}
-		start := time.Now()
-		res, err := e.labels.RunSQL(ctx, labelsStatement(chain, batch, e.th.StatementMaxRows, e.secs(ctx)), nil)
-		e.took("labels", time.Since(start))
-		if err != nil {
-			return nil, err
-		}
-		e.Cost.Statements++
-		// A real read of the labels table underlies this, but its rows_read /
-		// bytes_read stay 0: the labels source returns result rows only (through
-		// database/sql), not the statistics block the http chain source exposes,
-		// so the scan stats are dropped at the source boundary and cannot be
-		// captured here without the source surfacing them.
-		e.Cost.Detail = append(e.Cost.Detail, statementCost{Name: "labels", ElapsedMS: time.Since(start).Milliseconds()})
-		rows, _ := res.([]any)
-		for _, x := range rows {
-			r, ok := x.(map[string]any)
-			if !ok {
-				continue
-			}
-			lr := labelRow{Address: asStr(r["address"]), LabelType: asStr(r["label_type"]), Value: asStr(r["label_value"]),
-				Source: asStr(r["source"]), RecordedAt: asStr(r["recorded_at"])}
-			out[lr.Address] = append(out[lr.Address], lr)
 		}
 	}
 	return out, nil
+}
+
+// labelSplitLimit is the most times a report splits a label batch the server
+// refused for the size of its answer. Each split costs two more statements, so
+// a report sends at most 2 * labelSplitLimit label statements beyond its batches.
+const labelSplitLimit = 8
+
+// readLabels reads the labels of one batch into out. A batch whose answer is
+// over the statement's result cap is refused whole by the server; it is read
+// again as two halves. That ends: a half is always smaller, one address is never
+// split, and a report splits at most labelSplitLimit times. Past either end the
+// refusal is returned, so labels are read whole or not at all.
+func (e *executor) readLabels(ctx context.Context, chain string, batch []string, out map[string][]labelRow) error {
+	if err := e.mayStart(ctx, "labels"); err != nil {
+		return err
+	}
+	start := time.Now()
+	res, err := e.labels.RunSQL(ctx, labelsStatement(chain, batch, e.th.StatementMaxRows, e.secs(ctx)), nil)
+	e.took("labels", time.Since(start))
+	e.Cost.Statements++
+	if err != nil {
+		// A refused statement is listed too, as the chain's are: it was sent.
+		e.Cost.Detail = append(e.Cost.Detail, statementCost{Name: "labels (failed)", ElapsedMS: time.Since(start).Milliseconds()})
+		if !isResultOverflow(err) || len(batch) < 2 || e.labelSplits >= labelSplitLimit {
+			return err
+		}
+		e.labelSplits++
+		half := len(batch) / 2
+		if err := e.readLabels(ctx, chain, batch[:half], out); err != nil {
+			return err
+		}
+		return e.readLabels(ctx, chain, batch[half:], out)
+	}
+	// A real read of the labels table underlies this, but its rows_read /
+	// bytes_read stay 0: the labels source returns result rows only (through
+	// database/sql), not the statistics block the http chain source exposes,
+	// so the scan stats are dropped at the source boundary and cannot be
+	// captured here without the source surfacing them.
+	e.Cost.Detail = append(e.Cost.Detail, statementCost{Name: "labels", ElapsedMS: time.Since(start).Milliseconds()})
+	rows, _ := res.([]any)
+	for _, x := range rows {
+		r, ok := x.(map[string]any)
+		if !ok {
+			continue
+		}
+		lr := labelRow{Address: asStr(r["address"]), LabelType: asStr(r["label_type"]), Value: asStr(r["label_value"]),
+			Source: asStr(r["source"]), RecordedAt: asStr(r["recorded_at"])}
+		out[lr.Address] = append(out[lr.Address], lr)
+	}
+	return nil
+}
+
+// isResultOverflow is whether the server refused a statement for the size of its
+// answer (max_result_rows or max_result_bytes), not for what it reads.
+func isResultOverflow(err error) bool {
+	var db *util.BitqueryDatabaseError
+	return errors.As(err, &db) && (db.Code() == 396 || db.Name() == "TOO_MANY_ROWS_OR_BYTES")
 }
