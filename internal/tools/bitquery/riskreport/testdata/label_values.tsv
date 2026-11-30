@@ -135,6 +135,7 @@ money-laundering	tron	dsj-exchange-hot	Illegal Service / Money laundering	dsj-ex
 money-laundering	tron	dsj-exchange	Illegal Service / Money laundering	dsj-exchange
 money-laundering	tron	money-laundering-dsj-exchange	Illegal Service / Money laundering	dsj-exchange
 money-laundering	tron	money-laundering-kraken	evidence-only	kraken
+money-laundering	tron	money-laundering-okx	evidence-only	okx
 no-kyc	ethereum	no-kyc	evidence-only	(unnamed)
 no-kyc	tron	fixedfloat	Exchange (licence unknown) / No-KYC swap	fixedfloat
 no-kyc	tron	changenow	Exchange (licence unknown) / No-KYC swap	changenow
