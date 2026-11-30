@@ -39,6 +39,7 @@ import (
 	"math"
 	"math/big"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -296,7 +297,9 @@ func (e *executor) assetsEth(ctx context.Context, addr string, w window) (assets
 // address has no transfers of ETH or of an asset with a constant in the window,
 // and the note says so. When ETH is picked although the address sent such a
 // token, a note says that too: a wallet that moves a token and uses ETH for gas
-// would otherwise get a report about its gas.
+// would otherwise get a report about its gas. And when the pick moved nothing
+// (zero-value transfers only) while another asset did, a note says that the report
+// is empty because of the pick.
 //
 // The ETH price is read only when there is something to weigh ETH against, and
 // the report reads it in that case anyway (as the report asset's price, or for
@@ -304,6 +307,18 @@ func (e *executor) assetsEth(ctx context.Context, addr string, w window) (assets
 // compared by raw amount: the assets with a constant are kept, and the note says
 // that ETH was not weighed.
 func (e *executor) pickAssetEth(ctx context.Context, a assetsResult, req request, usd map[string]float64) (row assetRow, ok bool, note string, err error) {
+	moved := func(r assetRow) bool { return r.nIn+r.nOut > 0 && (r.recv.Sign() > 0 || r.sent.Sign() > 0) }
+	// said puts the note of an empty pick in place of the pick's own note.
+	said := func(row assetRow, note string) string {
+		if moved(row) || !slices.ContainsFunc(a.rows, moved) {
+			return note
+		}
+		name := "ETH"
+		if !row.asset.Native {
+			name = row.asset.Symbol // of a contract the configuration prices
+		}
+		return "no asset was given and the address moved nothing of " + name + " in the window, so this report has no flow; its other tokens have no constant USD price and were not weighed; set asset to a token contract to report on one of them"
+	}
 	var native *assetRow
 	constant, otherSent := false, false
 	for i := range a.rows {
@@ -313,7 +328,7 @@ func (e *executor) pickAssetEth(ctx context.Context, a assetsResult, req request
 		case usd[r.asset.Key] > 0:
 			// Transfers of zero value (address poisoning sends them in USDT) are
 			// nothing to weigh ETH against.
-			constant = constant || r.recv.Sign() > 0 || r.sent.Sign() > 0
+			constant = constant || moved(*r)
 		case r.asset.Native:
 			native = r
 		case r.nOut > 0 && r.sent.Sign() > 0:
@@ -324,7 +339,7 @@ func (e *executor) pickAssetEth(ctx context.Context, a assetsResult, req request
 		if otherSent {
 			note = "no asset was given, so the report is about ETH; the address also sent tokens that have no constant USD price, which were not weighed against ETH; set asset to a token contract to report on one of them"
 		}
-		return *native, true, note, nil
+		return *native, true, said(*native, note), nil
 	}
 	if native != nil {
 		p, perr := e.priceEth(ctx, native.asset, req.w.Before)
@@ -345,6 +360,9 @@ func (e *executor) pickAssetEth(ctx context.Context, a assetsResult, req request
 			none = "neither ETH nor an asset with a constant USD price is among the 200 assets with the most transfers in the window, the only ones read"
 		}
 		note = "no asset was given and " + none + ", so the report asset is the token with the most transfers, which may be an unsolicited one; set asset to report on another"
+	}
+	if ok && usd[row.asset.Key] > 0 {
+		note = said(row, note)
 	}
 	return row, ok, note, nil
 }

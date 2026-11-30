@@ -145,6 +145,8 @@ func TestEthereumDefaultAssetWeighsNative(t *testing.T) {
 	usdt := func(raw string, nIn int) map[string]any {
 		return ethTokenAssetRow(ethUSDT, "USDT", raw, "0", nIn, 0)
 	}
+	// The cases whose pick moved nothing while the spam did: the report says so.
+	empty := map[string]bool{"ETH transfers of zero value, spam": true, "more ETH transfers of zero value, spam": true, "zero-value USDT only, and spam": true}
 	for _, c := range []struct {
 		name   string
 		assets []map[string]any
@@ -186,7 +188,12 @@ func TestEthereumDefaultAssetWeighsNative(t *testing.T) {
 			if c.want == "ETH" && !strings.HasPrefix(usd, "store: 1 ETH = 2500 USD") {
 				t.Errorf("usd_conversion = %q, want the ETH store price", usd)
 			}
-			if n := pickNotes(out); len(n) != 0 {
+			n := pickNotes(out)
+			if empty[c.name] {
+				if len(n) != 1 || !strings.Contains(n[0], "moved nothing of") {
+					t.Errorf("a pick that moved nothing carries the notes %q, want one that says so", n)
+				}
+			} else if len(n) != 0 {
 				t.Errorf("a priced pick carries a pick note: %q", n)
 			}
 		})
@@ -478,6 +485,43 @@ func TestEthereumDefaultAssetNotesOtherTokens(t *testing.T) {
 			if got := len(notes) == 1 && strings.Contains(notes[0], "set asset"); got != tc.want {
 				t.Errorf("notes about the pick = %q, want a note: %v", notes, tc.want)
 			}
+		})
+	}
+}
+
+// The pick can land on an asset of which the address moved nothing: a contract
+// call carries no ether, and address poisoning sends zero of a stablecoin. A token
+// without a constant price still does not displace it (its issuer can forge the
+// transfers, sent ones too), but the empty report must say what it is.
+func TestEthereumDefaultAssetMovedNothing(t *testing.T) {
+	token := ethTokenAssetRow(ethSpam, "REAL", "5000000000", "4000000000", 9, 9)
+	airdrop := spamAssetRow(ethSpam, 9)
+	zeroETH, zeroUSDT := ethNativeAssetRow("0", "0", 0, 90), ethTokenAssetRow(ethUSDT, "USDT", "0", "0", 30, 0)
+	for _, c := range []struct {
+		name   string
+		assets []map[string]any
+		want   string
+		note   string
+	}{
+		{"zero ETH, a token moved both ways", []map[string]any{token, zeroETH}, "ETH", "moved nothing of ETH"},
+		{"zero ETH, a token only received", []map[string]any{zeroETH, airdrop}, "ETH", "moved nothing of ETH"},
+		{"zero USDT, a token moved", []map[string]any{zeroUSDT, token}, ethUSDT, "moved nothing of USDT"},
+		{"zero USDT, ETH moved", []map[string]any{zeroUSDT, ethNativeAssetRow(oneETH, "0", 1, 0)}, "ETH", ""},
+		{"nothing moved at all", []map[string]any{zeroETH}, "ETH", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := ethInvoke(t, &fakeEthChain{prices: map[string]string{ethNativeKey: "2500"}, assets: c.assets}, nil)
+			if got := reportAsset(out); got != c.want {
+				t.Errorf("report asset = %q, want %q", got, c.want)
+			}
+			n := pickNotes(out)
+			switch {
+			case c.note == "" && len(n) != 0:
+				t.Errorf("notes = %q, want none", n)
+			case c.note != "" && (len(n) != 1 || !strings.Contains(n[0], c.note) || !strings.Contains(n[0], "set asset")):
+				t.Errorf("notes = %q, want one with %q", n, c.note)
+			}
+			checkNotesUserSafe(t, out)
 		})
 	}
 }
