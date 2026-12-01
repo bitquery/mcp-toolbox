@@ -45,6 +45,9 @@ type executor struct {
 	// btc is the Bitcoin scratch: the receipt and spend transactions
 	// assetsBitcoin read, which counterpartiesBitcoin consumes (nil off Bitcoin).
 	btc *btcState
+	// ethNative is the answer to the report's one read of the native ETH price
+	// (nil before it), shared by the pick of the report asset and the thresholds.
+	ethNative *ethNativePrice
 }
 
 // newExecutor builds an executor: the shared runner (package chainexec) carries the
@@ -123,12 +126,33 @@ type assetsResult struct {
 	truncated bool
 }
 
-func (e *executor) assets(ctx context.Context, addr string, w window) (assetsResult, error) {
+// byTransfers moves the asset the caller asked for, which the assets statement
+// returns first, down to its place by transfers: the other rows are in that
+// order, so the list in the summary does not depend on the asset asked for.
+func byTransfers(rows []assetRow, asked tronAsset) {
+	if len(rows) == 0 || rows[0].asset.Key != asked.Key {
+		return
+	}
+	before := func(a, b assetRow) bool {
+		if na, nb := a.nIn+a.nOut, b.nIn+b.nOut; na != nb {
+			return na > nb
+		}
+		if a.asset.Contract != b.asset.Contract {
+			return a.asset.Contract < b.asset.Contract
+		}
+		return a.asset.TRC10 < b.asset.TRC10
+	}
+	for i := 1; i < len(rows) && before(rows[i], rows[i-1]); i++ {
+		rows[i], rows[i-1] = rows[i-1], rows[i]
+	}
+}
+
+func (e *executor) assets(ctx context.Context, addr string, w window, asked tronAsset) (assetsResult, error) {
 	maxRows, err := e.maxRows()
 	if err != nil {
 		return assetsResult{}, err
 	}
-	rows, err := e.query(ctx, "assets", headerSender, assetsStatement(addr, w, maxRows, e.secs(ctx)))
+	rows, err := e.query(ctx, "assets", headerSender, assetsStatement(addr, w, asked, maxRows, e.secs(ctx)))
 	if err != nil {
 		return assetsResult{}, err
 	}
@@ -174,6 +198,7 @@ func (e *executor) assets(ctx context.Context, addr string, w window) (assetsRes
 		}
 		out.rows = append(out.rows, row)
 	}
+	byTransfers(out.rows, asked)
 	return out, nil
 }
 
@@ -207,7 +232,8 @@ func (e *executor) price(ctx context.Context, asset tronAsset, pin time.Time) (f
 
 // pickAsset returns the report asset: the one asked for, or else the one with
 // the largest USD volume in the window among the assets with a price, or else
-// the one with the most transfers.
+// the one with the most transfers. On Ethereum, with no asset asked for,
+// pickAssetEth decides.
 func pickAsset(a assetsResult, req request, prices map[string]float64) (tronAsset, assetRow, bool) {
 	if req.assetSet {
 		for _, r := range a.rows {

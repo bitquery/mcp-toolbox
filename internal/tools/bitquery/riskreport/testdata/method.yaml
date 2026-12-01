@@ -47,7 +47,7 @@ labelMap:
   - {label_type: government,             type: Other, subtype: Government}
   # illegal services
   - {label_type: [issuer-blocked-usdt, issuer-blocked-usdc], type: Illegal Service, subtype: Blocked by issuer}
-  - {label_type: money-laundering, value: '^money-laundering-(kraken|binance)$', evidence_only: true}
+  - {label_type: money-laundering, value: '^money-laundering-(kraken|binance|okx)$', evidence_only: true}
   - {label_type: money-laundering,       type: Illegal Service, subtype: Money laundering}
   # mixers
   - {label_type: privacy-protocol, value: '^tails-donation$', type: Other}

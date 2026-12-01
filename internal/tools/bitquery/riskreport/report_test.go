@@ -284,6 +284,7 @@ func newTestToolWith(t *testing.T, chain *fakeChain, labels *fakeLabels, change 
 			parameters.NewStringParameter("view", "view", parameters.WithStringDefault("direct")),
 			parameters.NewStringParameter("format", "format", parameters.WithStringDefault("")),
 			parameters.NewIntParameter("max_hops", "max_hops", parameters.WithIntRequired(false)),
+			parameters.NewIntParameter("limit", "limit", parameters.WithIntRequired(false)),
 			parameters.NewFloatParameter("min_amount_usd", "min_amount_usd", parameters.WithFloatRequired(false)),
 		},
 		MethodConfig: mc,
@@ -583,7 +584,7 @@ func TestFormatJSONAndMarkdown(t *testing.T) {
 	}
 
 	// An unknown format is refused before any statement runs.
-	for _, f := range []string{"csv", "bogus"} {
+	for _, f := range []string{"tsv", "bogus"} {
 		bad := newChain()
 		bt := newTestTool(t, bad, &fakeLabels{})
 		if _, err := bt.Invoke(context.Background(), bad, mustParams(t, bt, map[string]any{"chain": "tron", "address": at5Target, "format": f}), ""); err == nil {

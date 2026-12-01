@@ -26,11 +26,14 @@ import (
 	"strings"
 )
 
-// markdownConnCap and markdownCutCap bound the two lists that can grow with the
-// report, so the document stays well under a client's response cap.
+// markdownConnCap, markdownCutCap and markdownTagCap bound the lists that can
+// grow with the report, so the document stays well under a client's response cap.
 const (
 	markdownConnCap = 10
 	markdownCutCap  = 16
+	markdownTagCap  = 10
+	// markdownLabelLen is the most bytes of one label in the own-label line.
+	markdownLabelLen = 80
 )
 
 // band is a coarse verdict for a score, for the human report only. The method
@@ -121,6 +124,43 @@ func sentence(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:] + "."
 }
 
+// ownLabelLine is what the labels say about the reported address itself; "" when
+// they say nothing. It is printed beside the score and says it is not in it: the
+// score covers the funds the address received and sent, whatever the address is.
+func ownLabelLine(s *summaryOut) string {
+	// A label value is data: it stays on this line, and short.
+	short := func(v string) string {
+		return strings.ToValidUTF8(truncate(strings.Join(strings.Fields(v), " "), markdownLabelLen), "")
+	}
+	l := s.Labels
+	var parts []string
+	switch l.Owner {
+	case "":
+	case l.OwnerType + " (unnamed) " + s.Address:
+		parts = append(parts, l.OwnerType+" (unnamed)")
+	default:
+		parts = append(parts, fmt.Sprintf("%s (%s)", short(l.Owner), l.OwnerType))
+	}
+	if len(l.OtherTypes) > 0 {
+		parts = append(parts, "also "+strings.Join(l.OtherTypes, ", "))
+	}
+	var tags []string
+	for i, t := range l.Tags {
+		if i == markdownTagCap {
+			tags = append(tags, fmt.Sprintf("… and %d more", len(l.Tags)-markdownTagCap))
+			break
+		}
+		tags = append(tags, short(t))
+	}
+	if len(tags) > 0 {
+		parts = append(parts, "tags: "+strings.Join(tags, ", "))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Own label of the address (not part of the score, which covers the funds it received and sent): " + strings.Join(parts, "; ") + "."
+}
+
 // markdownReport renders a report as a concise document.
 func markdownReport(rep *reportOut) string {
 	var b strings.Builder
@@ -145,6 +185,9 @@ func markdownReport(rep *reportOut) string {
 	fmt.Fprintf(&b, "## Score: %.1f / 100 (%s)\n\n", sc.Value, band(sc.Value))
 	fmt.Fprintf(&b, "score = max(received %s, sent %s, direct_floor %.2f) = %.1f\n\n",
 		scorePart(sc.ReceivedScore), scorePart(sc.SentScore), sc.DirectFloor, sc.Value)
+	if own := ownLabelLine(&rep.Summary); own != "" {
+		fmt.Fprintf(&b, "%s\n\n", own)
+	}
 	if sc.DirectFloorFrom != nil {
 		fmt.Fprintf(&b, "Direct floor set by %v (%v, %v).\n\n",
 			sc.DirectFloorFrom["entity"], sc.DirectFloorFrom["entity_type"], sc.DirectFloorFrom["direction"])
@@ -214,6 +257,9 @@ func markdownReport(rep *reportOut) string {
 			}
 			if len(c.CommunityTypes) > 0 {
 				tag += fmt.Sprintf(" [community reports: %s — not scored]", strings.Join(c.CommunityTypes, ", "))
+			}
+			if len(c.GuardedLabels) > 0 {
+				tag += fmt.Sprintf(" [labels on an exchange address: %s — not scored]", strings.Join(c.GuardedLabels, ", "))
 			}
 			fmt.Fprintf(&b, "- %s (%s)%s: received %s%s, sent %s%s\n",
 				c.Entity, c.EntityType, tag, c.Received, hopsNote(c.ReceivedHops), c.Sent, hopsNote(c.SentHops))

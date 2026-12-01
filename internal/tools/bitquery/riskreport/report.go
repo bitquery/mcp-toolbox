@@ -136,8 +136,11 @@ type connectionOut struct {
 	// TypeConflict is set when this connection also carries community-class
 	// labels whose risk type disagrees with the scored one; CommunityTypes lists
 	// those types. The community labels are kept for transparency but never score.
-	TypeConflict     bool     `json:"type_conflict,omitempty"`
-	CommunityTypes   []string `json:"community_types,omitempty"`
+	TypeConflict   bool     `json:"type_conflict,omitempty"`
+	CommunityTypes []string `json:"community_types,omitempty"`
+	// GuardedLabels lists the label values the exchange guard kept out of the
+	// score on this connection's addresses. They are shown, never scored.
+	GuardedLabels    []string `json:"guarded_labels,omitempty"`
 	LabelValue       string   `json:"label_value"`
 	LabelSource      string   `json:"label_source"`
 	LabelSourceClass string   `json:"label_source_class"`
@@ -169,6 +172,8 @@ type unnamedOut struct {
 }
 
 type unnamedMore struct {
+	// Addresses is the distinct addresses of the rows summed here: in view all an
+	// address has a row per direction and cut.
 	Addresses int    `json:"addresses"`
 	Received  string `json:"received"`
 	Sent      string `json:"sent"`
@@ -270,6 +275,7 @@ type request struct {
 	view      string
 	format    string
 	maxHops   int
+	csvLimit  int // the unnamed addresses format csv lists
 	w         window
 	minUSD    float64
 	weights   weights
@@ -345,12 +351,10 @@ func (t Tool) parse(p map[string]any) (request, util.ToolboxError) {
 		// markdown is the default: a concise human report, with the whole report
 		// alongside it as structured content.
 		r.format = "markdown"
-	case "json":
-		r.format = "json"
-	case "csv":
-		return r, agentErr("format csv is not available yet; use markdown or json")
+	case "json", "csv":
+		r.format = f
 	default:
-		return r, agentErr("format must be markdown or json")
+		return r, agentErr("format must be markdown, json or csv")
 	}
 	switch r.chain {
 	case "bitcoin":
@@ -389,6 +393,14 @@ func (t Tool) parse(p map[string]any) (request, util.ToolboxError) {
 			return r, agentErr("max_hops must be a whole number from 1 to %d", maxHopsCap)
 		}
 		r.maxHops = int(n)
+	}
+	r.csvLimit = csvLimitDefault
+	if v, ok := p["limit"]; ok && v != nil {
+		n, ok := toFloat(v)
+		if !ok || n < 1 || n > csvLimitMax || n != math.Trunc(n) {
+			return r, agentErr("limit must be a whole number from 1 to %d", csvLimitMax)
+		}
+		r.csvLimit = int(n)
 	}
 	var perr error
 	if r.w.After, perr = parseTime(str("after_time")); perr != nil {
@@ -557,8 +569,12 @@ func (t Tool) run(ctx context.Context, p map[string]any) (any, util.ToolboxError
 	// asks format=json. The markdown is a tools.TextResult, so the handler sends
 	// it as the one text content item verbatim — not JSON-encoded, which would
 	// wrap the document in quotes and escape its newlines.
+	// format csv is a rendered document too and goes the same way.
 	if req.format == "json" {
 		return rep, nil
+	}
+	if req.format == "csv" {
+		return tools.TextResult{Text: csvReport(rep)}, nil
 	}
 	return tools.TextResult{Text: markdownReport(rep)}, nil
 }
@@ -607,14 +623,24 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	if req.chain == "bitcoin" {
 		assets, err = ex.assetsBitcoin(ctx, req.address, req.w, req.windowed)
 	} else if req.chain == "ethereum" {
-		assets, err = ex.assetsEth(ctx, req.address, req.w)
+		assets, err = ex.assetsEth(ctx, req.address, req.w, req.asset)
 	} else {
-		assets, err = ex.assets(ctx, req.address, req.w)
+		assets, err = ex.assets(ctx, req.address, req.w, req.asset)
 	}
 	if err != nil {
 		return nil, err
 	}
 	asset, row, ok := pickAsset(assets, req, m.assetUSD[req.chain])
+	if req.chain == "ethereum" && !req.assetSet {
+		var note string
+		if row, ok, note, err = ex.pickAssetEth(ctx, assets, req, m.assetUSD[req.chain]); err != nil {
+			return nil, err
+		}
+		asset = row.asset
+		if note != "" {
+			rep.Params.Notes = append(rep.Params.Notes, note)
+		}
+	}
 	if !ok {
 		if req.assetSet {
 			return nil, fmt.Errorf("the address has no transfers of asset %s in the window", req.asset.Key)
@@ -680,18 +706,18 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	// a USD bar in ETH's 18 decimals, not the report asset's decimals, so on a
 	// token report it needs the ETH native price — one cheap keyed lookup
 	// (cityHash64('')). On a native-ETH report that price is the one already read.
-	// native_dust_units stays the no-price fallback (ETH is effectively always priced).
+	// native_dust_units stays the no-price fallback (ETH is effectively always
+	// priced): without an ETH price there is no USD bar, whatever the token costs.
 	var nativeDustRaw *big.Int
 	if req.chain == "ethereum" {
 		ethPrice := price
 		if !asset.Native {
-			p, perr := ex.priceEth(ctx, ethNativeAsset(), req.w.Before)
-			if perr != nil {
-				if classifyLimit(ctx, perr) == stopLimit {
-					return nil, perr
-				}
-			} else if p > 0 {
-				ethPrice = p
+			var perr error
+			if ethPrice, perr = ex.priceEth(ctx, ethNativeAsset(), req.w.Before); classifyLimit(ctx, perr) == stopLimit {
+				return nil, perr
+			}
+			if ethPrice <= 0 {
+				rep.Params.Notes = append(rep.Params.Notes, fmt.Sprintf("no ETH price was available, so a native ETH transfer counts as dust only at %d wei or less", th.NativeDustUnits))
 			}
 		}
 		if ethPrice > 0 {
@@ -718,6 +744,8 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		if tot := edges.total[d]; tot.counterparties > int64(countDir(edges.rows, d)) {
 			// View all lists every cut, with its amount, after the search.
 			if req.view != "all" {
+				// The ones past the limit were not looked up, for an entity or a flag.
+				rep.Params.Complete = false
 				cut := cutOut{Reason: "counterparty_limit", Direction: d.String(), Counterparts: tot.counterparties - int64(countDir(edges.rows, d)),
 					Note: "the smallest counterparties were not looked up; their amounts are counted as unattributed"}
 				// Bitcoin reports only the direct view, so its cut amount is set here
@@ -930,6 +958,11 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		if at.TypeConflict {
 			conn.TypeConflict = true
 		}
+		for _, g := range cl.Guarded {
+			if !slices.Contains(conn.GuardedLabels, g.Value) {
+				conn.GuardedLabels = append(conn.GuardedLabels, g.Value)
+			}
+		}
 		if !slices.Contains(conn.Addresses, addr) {
 			conn.Addresses = append(conn.Addresses, addr)
 		}
@@ -1086,7 +1119,11 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		c.Sent = formatUnits(c.sentRaw, asset.Decimals)
 		rep.Connections = append(rep.Connections, *c)
 	}
-	rep.UnnamedConnections, rep.UnnamedMore = unnamedRows(unnamed, th.UnnamedLimit, asset.Decimals)
+	unnamedLimit := th.UnnamedLimit
+	if req.format == "csv" {
+		unnamedLimit = req.csvLimit
+	}
+	rep.UnnamedConnections, rep.UnnamedMore = unnamedRows(unnamed, unnamedLimit, asset.Decimals)
 	sort.SliceStable(rep.Connections, func(i, j int) bool {
 		ti := new(big.Int).Add(rep.Connections[i].recvRaw, rep.Connections[i].sentRaw)
 		tj := new(big.Int).Add(rep.Connections[j].recvRaw, rep.Connections[j].sentRaw)
@@ -1415,6 +1452,7 @@ func unnamedRows(u map[string]*unnamedOut, limit, decimals int) ([]unnamedOut, *
 	out := []unnamedOut{}
 	var more *unnamedMore
 	moreRecv, moreSent := new(big.Int), new(big.Int)
+	moreAddrs := map[string]bool{}
 	for i, r := range rows {
 		if i < limit {
 			r.Received = formatUnits(r.recvRaw, decimals)
@@ -1427,7 +1465,8 @@ func unnamedRows(u map[string]*unnamedOut, limit, decimals int) ([]unnamedOut, *
 		if more == nil {
 			more = &unnamedMore{}
 		}
-		more.Addresses++
+		moreAddrs[r.Address] = true
+		more.Addresses = len(moreAddrs)
 	}
 	if more != nil {
 		more.Received = formatUnits(moreRecv, decimals)

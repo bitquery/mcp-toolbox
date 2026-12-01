@@ -35,9 +35,11 @@ package riskreport
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,6 +98,19 @@ func ethAssetCond(a tronAsset) string {
 	}
 }
 
+// ethFirstTerm is the ORDER BY term that puts the asset the caller asked for
+// ahead of the assets statement's LIMIT ("" when none was asked for). The
+// contract is checked here as in ethAssetCond.
+func ethFirstTerm(a tronAsset) string {
+	switch {
+	case a.Native:
+		return "(Native = 1) DESC, "
+	case ethAddressRe.MatchString(a.Contract):
+		return fmt.Sprintf("(Native = 0 AND Contract = '%s') DESC, ", strings.ToLower(a.Contract))
+	}
+	return ""
+}
+
 // parseEthAsset reads the asset parameter: "" (choose), ETH, or an ERC-20
 // contract address (0x…). It lower-cases a contract, as every address is.
 func parseEthAsset(s string) (tronAsset, bool, error) {
@@ -129,8 +144,9 @@ func ethPriceKey(a tronAsset) string {
 // balance and the window totals end at the same moment). It groups by
 // (native, contract) — Ethereum has no TRC-10 asset id — and First_In is the
 // first receipt of each asset in the window, which the counterparty statement
-// takes as a literal instead of reading the receipts again.
-func ethAssetsStatement(addr string, w window, maxRows int64, maxSeconds int) string {
+// takes as a literal instead of reading the receipts again. It returns the 200
+// assets with the most transfers; the asset asked for is always among them.
+func ethAssetsStatement(addr string, w window, asked tronAsset, maxRows int64, maxSeconds int) string {
 	inWin := "1"
 	if c := w.lower(); c != "" {
 		inWin = strings.TrimPrefix(c, " AND ")
@@ -159,11 +175,11 @@ FROM (
   )
   GROUP BY Native, SC
 )
-ORDER BY n_in + n_out DESC, Contract
+ORDER BY %[8]sn_in + n_out DESC, Contract
 LIMIT 200
 %[2]s
 FORMAT JSON`, ethRaw(addr), settings(maxRows, 1000, maxSeconds), "if(SC != '', "+ethHex("SC")+", '')", inWin, ethReceiver, ethSender,
-		pinCond(w.Before))
+		pinCond(w.Before), ethFirstTerm(asked))
 }
 
 // ethPriceStatement reads the report asset's USD price from the ETH price store
@@ -241,12 +257,12 @@ FORMAT JSON`, ethHex("C"),
 // assetsEth totals every asset of the address on Ethereum. It mirrors
 // executor.assets, parsing the same row shape without a TRC-10 asset id: an
 // asset is native ETH or an ERC-20 identified by its contract.
-func (e *executor) assetsEth(ctx context.Context, addr string, w window) (assetsResult, error) {
+func (e *executor) assetsEth(ctx context.Context, addr string, w window, asked tronAsset) (assetsResult, error) {
 	maxRows, err := e.maxRows()
 	if err != nil {
 		return assetsResult{}, err
 	}
-	rows, err := e.query(ctx, "assets", headerSender, ethAssetsStatement(addr, w, maxRows, e.secs(ctx)))
+	rows, err := e.query(ctx, "assets", headerSender, ethAssetsStatement(addr, w, asked, maxRows, e.secs(ctx)))
 	if err != nil {
 		return assetsResult{}, err
 	}
@@ -283,14 +299,113 @@ func (e *executor) assetsEth(ctx context.Context, addr string, w window) (assets
 		}
 		out.rows = append(out.rows, row)
 	}
+	byTransfers(out.rows, asked)
 	return out, nil
 }
 
-// priceEth reads the report asset's USD price from the ETH price store at the
-// pin, as one billed statement counted in the report's cost (named "price"). It
+// pickAssetEth picks the report asset of a report no asset was asked for. Native
+// ETH has no constant price, so pickAsset alone cannot weigh it: here it is
+// weighed in USD, at the store's price, against the assets that have a constant.
+// A token that has none is never weighed, not even at a store price: the issuer
+// of a spam airdrop chooses how many transfers a wallet gets, of what amount, and
+// can make the price. Such a token is picked, by its transfers, only when the
+// address has no transfers of ETH or of an asset with a constant in the window,
+// and the note says so. When ETH is picked although the address sent such a
+// token, a note says that too: a wallet that moves a token and uses ETH for gas
+// would otherwise get a report about its gas. And when the pick moved nothing
+// (zero-value transfers only) while another asset did, a note says that the report
+// is empty because of the pick.
+//
+// The ETH price is read only when there is something to weigh ETH against, and
+// the report reads it in that case anyway (as the report asset's price, or for
+// the native dust bar), so the pick adds no statement. Without it nothing is
+// compared by raw amount: the assets with a constant are kept, and the note says
+// that ETH was not weighed.
+func (e *executor) pickAssetEth(ctx context.Context, a assetsResult, req request, usd map[string]float64) (row assetRow, ok bool, note string, err error) {
+	moved := func(r assetRow) bool { return r.nIn+r.nOut > 0 && (r.recv.Sign() > 0 || r.sent.Sign() > 0) }
+	// said puts the note of an empty pick in place of the pick's own note.
+	said := func(row assetRow, note string) string {
+		if moved(row) || !slices.ContainsFunc(a.rows, moved) {
+			return note
+		}
+		name := "ETH"
+		if !row.asset.Native {
+			name = row.asset.Symbol // of a contract the configuration prices
+		}
+		return "no asset was given and the address moved nothing of " + name + " in the window, so this report has no flow; its other tokens have no constant USD price and were not weighed; set asset to a token contract to report on one of them"
+	}
+	var native *assetRow
+	constant, otherSent := false, false
+	for i := range a.rows {
+		r := &a.rows[i]
+		switch {
+		case r.nIn+r.nOut == 0:
+		case usd[r.asset.Key] > 0:
+			// Transfers of zero value (address poisoning sends them in USDT) are
+			// nothing to weigh ETH against.
+			constant = constant || moved(*r)
+		case r.asset.Native:
+			native = r
+		case r.nOut > 0 && r.sent.Sign() > 0:
+			otherSent = true
+		}
+	}
+	if native != nil && !constant {
+		if otherSent {
+			note = "no asset was given, so the report is about ETH; the address also sent tokens that have no constant USD price, which were not weighed against ETH; set asset to a token contract to report on one of them"
+		}
+		return *native, true, said(*native, note), nil
+	}
+	if native != nil {
+		p, perr := e.priceEth(ctx, native.asset, req.w.Before)
+		if classifyLimit(ctx, perr) == stopLimit {
+			return assetRow{}, false, "", perr
+		}
+		if p > 0 {
+			usd = maps.Clone(usd)
+			usd[native.asset.Key] = p
+		} else {
+			note = "no asset was given and no ETH price was available, so the ETH the address moved was not compared with its other assets when the report asset was chosen; set asset to ETH to report on it"
+		}
+	}
+	_, row, ok = pickAsset(a, req, usd)
+	if ok && usd[row.asset.Key] <= 0 {
+		none := "the address has no transfers of ETH or of an asset with a constant USD price in the window"
+		if a.truncated {
+			none = "neither ETH nor an asset with a constant USD price is among the 200 assets with the most transfers in the window, the only ones read"
+		}
+		note = "no asset was given and " + none + ", so the report asset is the token with the most transfers, which may be an unsolicited one; set asset to report on another"
+	}
+	if ok && usd[row.asset.Key] > 0 {
+		note = said(row, note)
+	}
+	return row, ok, note, nil
+}
+
+// ethNativePrice is the answer to a read of the native ETH price.
+type ethNativePrice struct {
+	usd float64
+	err error
+}
+
+// priceEth reads an asset's USD price from the ETH price store at the pin. It
 // returns 0 and no error when the store has no price for the asset, so a miss is
-// never read as 0 USD by the caller.
+// never read as 0 USD by the caller. Native ETH is read once per report, a
+// failure included: each read is a billed statement, and the pin is the same.
 func (e *executor) priceEth(ctx context.Context, asset tronAsset, pin time.Time) (float64, error) {
+	if !asset.Native {
+		return e.readPriceEth(ctx, asset, pin)
+	}
+	if e.ethNative == nil {
+		usd, err := e.readPriceEth(ctx, asset, pin)
+		e.ethNative = &ethNativePrice{usd: usd, err: err}
+	}
+	return e.ethNative.usd, e.ethNative.err
+}
+
+// readPriceEth is one price read of the ETH store: one billed statement counted
+// in the report's cost (named "price").
+func (e *executor) readPriceEth(ctx context.Context, asset tronAsset, pin time.Time) (float64, error) {
 	maxRows, err := e.maxRows()
 	if err != nil {
 		return 0, err

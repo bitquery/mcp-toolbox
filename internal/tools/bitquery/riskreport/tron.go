@@ -92,6 +92,21 @@ func (a tronAsset) cond() string {
 	}
 }
 
+// firstTerm is the ORDER BY term that puts the asset the caller asked for ahead
+// of the assets statement's LIMIT ("" when none was asked for). The values are
+// checked here as in cond.
+func (a tronAsset) firstTerm() string {
+	switch {
+	case a.Native:
+		return "(Native = 1) DESC, "
+	case tronAddressRe.MatchString(a.Contract):
+		return fmt.Sprintf("(Native = 0 AND Contract = '%s') DESC, ", a.Contract)
+	case trc10IDRe.MatchString(a.TRC10):
+		return fmt.Sprintf("(Native = 0 AND Contract = '' AND AssetId = '%s') DESC, ", a.TRC10)
+	}
+	return ""
+}
+
 // parseTronAsset reads the asset parameter: "" (choose), TRX, a contract, or a
 // TRC-10 asset id.
 func parseTronAsset(s string) (tronAsset, bool, error) {
@@ -149,8 +164,9 @@ func settings(maxRows int64, maxResult int, maxSeconds int) string {
 // whole history up to the pin (the pin bounds both table reads, so the balance
 // and the window totals end at the same moment). First_In is the first receipt
 // of each asset in the window; the counterparty statement takes the report
-// asset's as a literal instead of reading the receipts again.
-func assetsStatement(addr string, w window, maxRows int64, maxSeconds int) string {
+// asset's as a literal instead of reading the receipts again. It returns the 200
+// assets with the most transfers; the asset asked for is always among them.
+func assetsStatement(addr string, w window, asked tronAsset, maxRows int64, maxSeconds int) string {
 	inWin := "1"
 	if c := w.lower(); c != "" {
 		inWin = strings.TrimPrefix(c, " AND ")
@@ -179,11 +195,11 @@ FROM (
   )
   GROUP BY Native, SC, AssetId
 )
-ORDER BY n_in + n_out DESC, Contract, AssetId
+ORDER BY %[8]sn_in + n_out DESC, Contract, AssetId
 LIMIT 200
 %[2]s
 FORMAT JSON`, tronRaw(addr), settings(maxRows, 1000, maxSeconds), "if(length(SC) = 20, "+tronB58("SC")+", '')", inWin, tronReceiver, tronSender,
-		pinCond(w.Before))
+		pinCond(w.Before), asked.firstTerm())
 }
 
 // priceKey is the report asset's key text in the chain's price store: native
