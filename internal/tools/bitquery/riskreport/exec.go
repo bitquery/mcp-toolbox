@@ -297,6 +297,11 @@ type dirTotal struct {
 	transfers      int64
 	raw            *big.Int
 	rawAboveMin    *big.Int
+	// truncated: some of the direction's transactions were not expanded into
+	// counterparties (Bitcoin), so the figures above are those of the others.
+	// unexpanded is their amount, nil when it is not known.
+	truncated  bool
+	unexpanded *big.Int
 }
 
 type edgesResult struct {
@@ -307,7 +312,7 @@ type edgesResult struct {
 
 func (r edgesResult) complete() bool {
 	for _, d := range []direction{received, sent} {
-		if r.total[d].counterparties > int64(countDir(r.rows, d)) {
+		if r.total[d].truncated || r.total[d].counterparties > int64(countDir(r.rows, d)) {
 			return false
 		}
 	}

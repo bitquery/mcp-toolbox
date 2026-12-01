@@ -415,7 +415,7 @@ func TestListedFirstBitcoin(t *testing.T) {
 		{2, nil, "a b"}, {2, []string{"e"}, "a e"}, {2, []string{"a"}, "a b"}, {2, []string{"d", "e"}, "d e"},
 		{2, []string{"c", "d", "e"}, "c d"}, {9, []string{"e"}, "a b c d e"}, {2, []string{"x"}, "a b"},
 	} {
-		rows, tot := btcDirTotals(slices.Clone(cps), c.limit, c.first, false)
+		rows, tot := btcDirTotals(slices.Clone(cps), c.limit, c.first)
 		var got []string
 		for _, r := range rows {
 			got = append(got, r.Address)

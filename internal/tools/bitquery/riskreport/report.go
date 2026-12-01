@@ -208,9 +208,10 @@ type (
 )
 
 type cutOut struct {
-	Reason       string `json:"reason"`
-	Direction    string `json:"direction,omitempty"`
-	Counterparts int64  `json:"counterparties"`
+	Reason    string `json:"reason"`
+	Direction string `json:"direction,omitempty"`
+	// nil: what was cut is not counted in counterparties.
+	Counterparts *int64 `json:"counterparties,omitempty"`
 	Amount       string `json:"amount,omitempty"`
 	Note         string `json:"note"`
 }
@@ -764,13 +765,14 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	}
 	cutListed := false
 	for _, d := range []direction{received, sent} {
-		if tot := edges.total[d]; tot.counterparties > int64(countDir(edges.rows, d)) {
+		tot := edges.total[d]
+		if n := tot.counterparties - int64(countDir(edges.rows, d)); n > 0 {
 			cutListed = true
 			// View all lists every cut, with its amount, after the search.
 			if req.view != "all" {
 				// The ones past the limit were not looked up, for an entity or a flag.
 				rep.Params.Complete = false
-				cut := cutOut{Reason: "counterparty_limit", Direction: d.String(), Counterparts: tot.counterparties - int64(countDir(edges.rows, d)),
+				cut := cutOut{Reason: "counterparty_limit", Direction: d.String(), Counterparts: &n,
 					Note: "the smallest counterparties were not looked up; their amounts are counted as unattributed"}
 				// Bitcoin reports only the direct view, so its cut amount is set here
 				// (the Tron cuts get theirs from the view-all reconciliation): the
@@ -797,9 +799,21 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 				rep.Params.Cuts = append(rep.Params.Cuts, cut)
 			}
 		}
-		if n := other.total[d]; n > int64(countContacts(other.rows, d)) {
+		if tot.truncated {
+			// Bitcoin: the counterparties of these are not known, so neither is their
+			// number.
 			cutListed = true
-			rep.Params.Cuts = append(rep.Params.Cuts, cutOut{Reason: "other_asset_counterparty_limit", Direction: d.String(), Counterparts: n - int64(countContacts(other.rows, d)),
+			rep.Params.Complete = false
+			cut := cutOut{Reason: "transaction_limit", Direction: d.String(),
+				Note: "the smallest transactions were not read, so their counterparties are not known; their amount is in no connection and not in unattributed"}
+			if tot.unexpanded != nil {
+				cut.Amount = formatUnits(tot.unexpanded, asset.Decimals)
+			}
+			rep.Params.Cuts = append(rep.Params.Cuts, cut)
+		}
+		if n := other.total[d] - int64(countContacts(other.rows, d)); n > 0 {
+			cutListed = true
+			rep.Params.Cuts = append(rep.Params.Cuts, cutOut{Reason: "other_asset_counterparty_limit", Direction: d.String(), Counterparts: &n,
 				Note: "counterparties in other assets with the fewest transfers were not looked up for labels or poisoning"})
 		}
 	}

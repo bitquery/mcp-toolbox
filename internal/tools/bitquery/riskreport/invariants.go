@@ -115,7 +115,7 @@ func reconcile(rep *reportOut, s *search, dirs []direction, edges edgesResult, r
 					note += fmt.Sprintf("; %d of them without a size estimate, treated as hubs", unknown)
 				}
 			}
-			rep.Params.Cuts = append(rep.Params.Cuts, cutOut{Reason: r, Direction: d.String(), Counterparts: n,
+			rep.Params.Cuts = append(rep.Params.Cuts, cutOut{Reason: r, Direction: d.String(), Counterparts: &n,
 				Amount: formatUnits(s.cuts[d][r], decimals), Note: note})
 		}
 		rep.UnattributedByCut[d.String()] = by

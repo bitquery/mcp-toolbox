@@ -134,8 +134,12 @@ func attributeSpend(a, sumInputs *big.Int, outputs []btcPart) map[string]*big.In
 // refused for its size and turned into a cut); degraded means the report cannot
 // be marked complete.
 type btcState struct {
-	receipts  []btcTx
-	spends    []btcTx
+	receipts []btcTx
+	spends   []btcTx
+	// recvTotal and sentTotal are the sides' totals by the statement that listed
+	// their transactions (a windowed report), nil when they are of another table.
+	recvTotal *big.Int
+	sentTotal *big.Int
 	recvTrunc bool
 	sentTrunc bool
 	degraded  bool
@@ -264,6 +268,7 @@ func (e *executor) assetsBitcoin(ctx context.Context, addr string, w window, win
 	var firstIn, first, last string
 	var recvTx, sentTx []btcTx
 	var recvTrunc, sentTrunc bool
+	var recvTotal, sentTotal *big.Int
 
 	if windowed {
 		// Both totals and the list come from the bounded reads; a refusal for size
@@ -283,6 +288,7 @@ func (e *executor) assetsBitcoin(ctx context.Context, addr string, w window, win
 		firstIn = rAgg.firstW
 		first, last = minTimeStr(rAgg.firstW, sAgg.firstW), maxTimeStr(rAgg.lastW, sAgg.lastW)
 		recvTx, sentTx, recvTrunc, sentTrunc = rTx, sTx, rTrunc, sTrunc
+		recvTotal, sentTotal = rAgg.amtW, sAgg.amtW
 	} else {
 		s, err := e.summaryAddressTransfers(ctx, addr)
 		if err != nil {
@@ -323,7 +329,7 @@ func (e *executor) assetsBitcoin(ctx context.Context, addr string, w window, win
 		}
 	}
 	e.btc = &btcState{receipts: recvTx, spends: sentTx, recvTrunc: recvTrunc, sentTrunc: sentTrunc,
-		degraded: recvTrunc || sentTrunc, firstIn: row.firstIn}
+		recvTotal: recvTotal, sentTotal: sentTotal, degraded: recvTrunc || sentTrunc, firstIn: row.firstIn}
 	return assetsResult{rows: []assetRow{row}}, nil
 }
 
@@ -378,15 +384,17 @@ func (e *executor) counterpartiesBitcoin(ctx context.Context, in cpInput) (edges
 	if st == nil {
 		return edgesResult{}, otherResult{}, fmt.Errorf("the report read counterparties before assets")
 	}
-	recvCps, coinbase, recvCut, err := e.btcSide(ctx, received, st.receipts, btcTxInputs, "receipt_sources", false, in)
+	recvCps, coinbase, recvCut, recvUnread, err := e.btcSide(ctx, received, st.receipts, btcTxInputs, "receipt_sources", false, in)
 	if err != nil {
 		return edgesResult{}, otherResult{}, err
 	}
-	sentCps, _, sentCut, err := e.btcSide(ctx, sent, st.spends, btcTxOutputs, "spend_destinations", true, in)
+	sentCps, _, sentCut, sentUnread, err := e.btcSide(ctx, sent, st.spends, btcTxOutputs, "spend_destinations", true, in)
 	if err != nil {
 		return edgesResult{}, otherResult{}, err
 	}
 	st.coinbase = coinbase
+	recvUnexpanded := btcUnexpanded(st.receipts, recvUnread, st.recvTotal, st.recvTrunc)
+	sentUnexpanded := btcUnexpanded(st.spends, sentUnread, st.sentTotal, st.sentTrunc)
 	recvTrunc := st.recvTrunc || recvCut
 	sentTrunc := st.sentTrunc || sentCut
 	st.recvTrunc, st.sentTrunc = recvTrunc, sentTrunc
@@ -400,11 +408,15 @@ func (e *executor) counterpartiesBitcoin(ctx context.Context, in cpInput) (edges
 		edges.firstReceipt = in.FirstIn.UTC().Format(time.DateTime)
 	}
 	for _, s := range []struct {
-		dir   direction
-		cps   []counterparty
-		trunc bool
-	}{{received, recvCps, recvTrunc}, {sent, sentCps, sentTrunc}} {
-		rows, tot := btcDirTotals(s.cps, in.Limit, in.First, s.trunc)
+		dir        direction
+		cps        []counterparty
+		trunc      bool
+		unexpanded *big.Int
+	}{{received, recvCps, recvTrunc, recvUnexpanded}, {sent, sentCps, sentTrunc, sentUnexpanded}} {
+		rows, tot := btcDirTotals(s.cps, in.Limit, in.First)
+		if s.trunc {
+			tot.truncated, tot.unexpanded = true, s.unexpanded
+		}
 		edges.rows = append(edges.rows, rows...)
 		edges.total[s.dir] = tot
 	}
@@ -414,10 +426,8 @@ func (e *executor) counterpartiesBitcoin(ctx context.Context, in cpInput) (edges
 // btcDirTotals sorts a direction's counterparties by amount, keeps the largest
 // limit (those of first ahead of the others), and totals ALL of them (the totals
 // cover every counterparty, as the Tron counterparty statement's window totals
-// do). When more were found than are kept, or the per-transaction list was
-// truncated upstream, the direction's counterparty count is set above the kept
-// count so the report reports a cut.
-func btcDirTotals(cps []counterparty, limit int, first []string, trunc bool) ([]counterparty, dirTotal) {
+// do).
+func btcDirTotals(cps []counterparty, limit int, first []string) ([]counterparty, dirTotal) {
 	tot := dirTotal{raw: new(big.Int), rawAboveMin: new(big.Int)}
 	for _, c := range cps {
 		tot.transfers += c.Transfers
@@ -444,10 +454,28 @@ func btcDirTotals(cps []counterparty, limit int, first []string, trunc bool) ([]
 		sort.SliceStable(cps, largest)
 	}
 	tot.counterparties = int64(found)
-	if trunc && tot.counterparties <= int64(len(cps)) {
-		tot.counterparties = int64(len(cps)) + 1
-	}
 	return cps, tot
+}
+
+// btcUnexpanded is the amount of a side's transactions that were not expanded:
+// those listed but not read, and those not listed, which is the side's total less
+// the list. nil when it is not known: the list was cut and the total is of another
+// table, or is below the list.
+func btcUnexpanded(listed []btcTx, unread, total *big.Int, listCut bool) *big.Int {
+	if !listCut {
+		return unread
+	}
+	if total == nil {
+		return nil
+	}
+	rest := new(big.Int).Set(total)
+	for _, t := range listed {
+		rest.Sub(rest, t.amt)
+	}
+	if rest.Sign() < 0 {
+		return nil
+	}
+	return rest.Add(rest, unread)
 }
 
 // btcSide reads the parts (inputs or outputs) of a set of transactions, in
@@ -456,8 +484,9 @@ func btcDirTotals(cps []counterparty, limit int, first []string, trunc bool) ([]
 // received transaction had no inputs. truncated is whether a chunk was refused
 // for its size, time or the report's budget: the chunks read so far are kept and
 // attributed, the rest become a cut, so a large address degrades to an
-// incomplete report instead of a hard error.
-func (e *executor) btcSide(ctx context.Context, dir direction, txs []btcTx, partsTable, name string, withTx bool, in cpInput) ([]counterparty, bool, bool, error) {
+// incomplete report instead of a hard error. unread is the amount of the listed
+// transactions in that rest.
+func (e *executor) btcSide(ctx context.Context, dir direction, txs []btcTx, partsTable, name string, withTx bool, in cpInput) (cps []counterparty, coinbase, truncated bool, unread *big.Int, err error) {
 	partsByTx := map[btcTxKey][]btcPart{}
 	siByTx := map[btcTxKey]*big.Int{}
 	hashByTx := map[btcTxKey]string{}
@@ -465,7 +494,6 @@ func (e *executor) btcSide(ctx context.Context, dir direction, txs []btcTx, part
 	for i, t := range txs {
 		keys[i] = t.key
 	}
-	truncated := false
 	processed := len(keys)
 	for i := 0; i < len(keys); i += btcPartsChunk {
 		chunk := keys[i:min(i+btcPartsChunk, len(keys))]
@@ -479,7 +507,7 @@ func (e *executor) btcSide(ctx context.Context, dir direction, txs []btcTx, part
 		rows, err := e.query(ctx, name, btcHeader(partsTable), stmt)
 		if err != nil {
 			if classifyLimit(ctx, err) == notLimit {
-				return nil, false, false, err
+				return nil, false, false, nil, err
 			}
 			// A result/row/time/budget limit: stop here, the rest is a cut.
 			truncated, processed = true, i
@@ -489,7 +517,7 @@ func (e *executor) btcSide(ctx context.Context, dir direction, txs []btcTx, part
 			k := btcTxKey{Block: asUint(r["blk"]), TxIndex: asUint(r["txi"])}
 			val, perr := btcSatoshi(asStr(r["val"]))
 			if perr != nil {
-				return nil, false, false, perr
+				return nil, false, false, nil, perr
 			}
 			partsByTx[k] = append(partsByTx[k], btcPart{addr: asStr(r["addr"]), val: val})
 			if _, ok := siByTx[k]; !ok {
@@ -544,7 +572,11 @@ func (e *executor) btcSide(ctx context.Context, dir direction, txs []btcTx, part
 	for addr, acc := range accs {
 		out = append(out, acc.counterparty(dir, addr, in))
 	}
-	return out, hadCoinbase, truncated, nil
+	unread = new(big.Int)
+	for _, t := range txs[processed:] {
+		unread.Add(unread, t.amt)
+	}
+	return out, hadCoinbase, truncated, unread, nil
 }
 
 // btcContrib is one transaction's attributed amount to a counterparty.

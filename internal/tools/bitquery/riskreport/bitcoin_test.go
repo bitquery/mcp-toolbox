@@ -520,14 +520,15 @@ func TestBitcoinBigAddressDegradesToCut(t *testing.T) {
 	if out["params"].(map[string]any)["complete"] != false {
 		t.Errorf("complete = %v, want false on a degraded report", out["params"].(map[string]any)["complete"])
 	}
-	cut := false
-	for _, c := range out["params"].(map[string]any)["cuts"].([]any) {
-		if c.(map[string]any)["reason"] == "counterparty_limit" {
-			cut = true
-		}
+	// Nothing was expanded on either side, so there is no counterparty to count.
+	cuts := out["params"].(map[string]any)["cuts"].([]any)
+	if len(cuts) != 2 {
+		t.Fatalf("cuts on a degraded report: %v", cuts)
 	}
-	if !cut {
-		t.Errorf("no counterparty_limit cut on a degraded report: %v", out["params"].(map[string]any)["cuts"])
+	for _, c := range cuts {
+		if m := c.(map[string]any); m["reason"] != "transaction_limit" || m["amount"] != "1.00000000" || m["counterparties"] != nil {
+			t.Errorf("cut %v", m)
+		}
 	}
 	// No counterparties were attributable (both sides cut), so there is none.
 	if conns := out["connections"].([]any); len(conns) != 0 {

@@ -293,7 +293,7 @@ func markdownReport(rep *reportOut) string {
 
 	var cuts []cutOut
 	for _, c := range p.Cuts {
-		if nonZeroAmount(c.Amount) || (c.Amount == "" && c.Counterparts > 0) {
+		if nonZeroAmount(c.Amount) || c.Counterparts == nil || (c.Amount == "" && *c.Counterparts > 0) {
 			cuts = append(cuts, c)
 		}
 	}
@@ -310,15 +310,18 @@ func markdownReport(rep *reportOut) string {
 			}
 			var amt string
 			if rep.Summary.Chain == "bitcoin" {
-				if nonZeroAmount(c.Amount) {
+				switch {
+				case nonZeroAmount(c.Amount) || (c.Counterparts == nil && c.Amount != ""):
 					amt = fmt.Sprintf("%s %s", c.Amount, rep.Summary.Asset.Symbol)
-				} else {
-					amt = fmt.Sprintf("%d %s", c.Counterparts, counterpartyWord(c.Counterparts))
+				case c.Counterparts == nil:
+					amt = "amount not known"
+				default:
+					amt = fmt.Sprintf("%d %s", *c.Counterparts, counterpartyWord(*c.Counterparts))
 				}
 			} else {
 				amt = c.Amount
-				if amt == "" {
-					amt = fmt.Sprintf("%d counterparties", c.Counterparts)
+				if amt == "" && c.Counterparts != nil {
+					amt = fmt.Sprintf("%d counterparties", *c.Counterparts)
 				}
 			}
 			fmt.Fprintf(&b, "- %s%s: %s\n", c.Reason, dir, amt)
