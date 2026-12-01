@@ -270,10 +270,15 @@ type reportOut struct {
 	// View all: the unattributed amount of each direction by the cut that ended
 	// its branches; they add up to unattributed.
 	UnattributedByCut map[string]map[string]string `json:"unattributed_by_cut,omitempty"`
-	Flags             []flagOut                    `json:"flags"`
-	Params            paramsOut                    `json:"params"`
-	Cost              costOut                      `json:"cost"`
-	TimingMS          int64                        `json:"timing_ms"`
+	// What the transfers of min_amount_usd or less carried, by direction: they are
+	// in no connection and not in the unattributed amount. Absent when the bar is
+	// not applied (no USD price, or min_amount_usd 0). On Bitcoin, the shares of the
+	// transactions that were read.
+	BelowMinAmount map[string]string `json:"below_min_amount,omitempty"`
+	Flags          []flagOut         `json:"flags"`
+	Params         paramsOut         `json:"params"`
+	Cost           costOut           `json:"cost"`
+	TimingMS       int64             `json:"timing_ms"`
 }
 
 // request is a validated call.
@@ -1078,7 +1083,8 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 			if f := req.weights.factor(at.Label.Type, c.Dir); f > directFloor && c.RawAboveMin.Sign() > 0 && minRaw.Sign() > 0 && !sameEnt && !m.attributionIsCommunity(at) {
 				directFloor = f
 				floorFrom = map[string]any{"counterparty": c.Address, "direction": c.Dir.String(), "entity": displayEntity(at, c.Address),
-					"entity_type": at.Label.Type, "amount": formatUnits(c.Raw, asset.Decimals), "transfers": c.Transfers, "evidence_txs": c.TxAboveDust}
+					"entity_type": at.Label.Type, "amount": formatUnits(c.Raw, asset.Decimals), "transfers": c.Transfers, "evidence_txs": c.TxAboveDust,
+					"amount_above_min": formatUnits(c.RawAboveMin, asset.Decimals), "transfers_above_min": c.TransfersAboveMin}
 			}
 			if hit, ok := m.firstTypeIn(cl, sanctionsTypes); ok && !isSelf {
 				// The flag names the sanctions row itself, even when another
@@ -1187,6 +1193,12 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		totalBase.Add(totalBase, base)
 		totalAttributed.Add(totalAttributed, attributed[d])
 		rep.Unattributed[d.String()] = formatUnits(un, asset.Decimals)
+		if minRaw.Sign() > 0 {
+			if rep.BelowMinAmount == nil {
+				rep.BelowMinAmount = map[string]string{}
+			}
+			rep.BelowMinAmount[d.String()] = formatUnits(new(big.Int).Sub(edges.total[d].raw, base), asset.Decimals)
+		}
 		da := dirAmounts{byType: map[string]float64{}}
 		da.unattributed, _ = new(big.Float).SetInt(un).Float64()
 		var rows []breakdownRow

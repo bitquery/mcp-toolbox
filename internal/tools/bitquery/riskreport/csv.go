@@ -194,7 +194,7 @@ func csvReport(rep *reportOut) string {
 	if s.Asset.TransfersCapped {
 		txs = "at least " + txs
 	}
-	for _, line := range [][]string{
+	head := [][]string{
 		{"Address", csvText(s.Address)},
 		{"Owner", csvText(s.Labels.Owner)},
 		{"Risk score, %", strconv.FormatFloat(rep.Score.Value, 'f', -1, 64)},
@@ -204,10 +204,18 @@ func csvReport(rep *reportOut) string {
 		{in("Balance"), s.Balance},
 		{in("Received"), s.Received},
 		{in("Sent"), s.Sent},
+	}
+	// What the columns below do not hold of the two totals.
+	for _, d := range []string{"received", "sent"} {
+		if v := rep.BelowMinAmount[d]; nonZeroAmount(v) {
+			head = append(head, []string{in(fmt.Sprintf("%s in transfers of %g USD or less", strings.ToUpper(d[:1])+d[1:], rep.Params.MinAmountUSD)), v})
+		}
+	}
+	for _, line := range append(head, [][]string{
 		{"Number of txs", txs},
 		{"Period", csvText(csvPeriod(&rep.Params))},
 		{"Asset", csvText(identity)},
-	} {
+	}...) {
 		_ = w.Write(line) // a strings.Builder does not fail
 	}
 	w.Flush()

@@ -248,6 +248,9 @@ func markdownReport(rep *reportOut) string {
 		if u := unattributedLine(rep, a.Symbol); u != "" {
 			fmt.Fprintf(&b, "%s\n", u)
 		}
+		if l := belowMinLine(rep, a.Symbol); l != "" {
+			fmt.Fprintf(&b, "%s\n", l)
+		}
 	}
 	// A connection that is the target's own entity is excluded from the score;
 	// show how much it carried so the exclusion is not silent (bitcoin only for
@@ -330,6 +333,28 @@ func markdownReport(rep *reportOut) string {
 		}
 	}
 	return b.String()
+}
+
+// belowMinLine is what min_amount_usd left out, "" when nothing was. With it the
+// received and sent totals add up on Tron and Ethereum; on Bitcoin change, fees and
+// the transactions that were not read are in neither.
+func belowMinLine(rep *reportOut, symbol string) string {
+	var parts []string
+	some := false
+	for _, d := range []string{"received", "sent"} {
+		if v, ok := rep.BelowMinAmount[d]; ok {
+			parts = append(parts, fmt.Sprintf("%s %s", d, v))
+			some = some || nonZeroAmount(v)
+		}
+	}
+	if !some {
+		return ""
+	}
+	what := fmt.Sprintf("transfers of %g USD or less", rep.Params.MinAmountUSD)
+	if rep.Summary.Chain == "bitcoin" {
+		what = fmt.Sprintf("shares of %g USD or less in the transactions read", rep.Params.MinAmountUSD)
+	}
+	return fmt.Sprintf("Left out (%s, in no connection and not in the score): %s %s.", what, strings.Join(parts, ", "), symbol)
 }
 
 // unattributedLine sums the unattributed amounts per direction for the Exposure
