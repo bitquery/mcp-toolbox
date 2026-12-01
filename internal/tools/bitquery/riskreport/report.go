@@ -923,10 +923,11 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	// breakdown. An entity is (type, name) — the same word under two types is two
 	// entities (an exchange and a hacker of the same name) — so both must match;
 	// matching the name alone would drop a same-named different-type
-	// counterparty's flow from the score, under-reporting risk.
+	// counterparty's flow from the score, under-reporting risk. The address itself
+	// is its own entity whatever type a direction gives it.
 	owner, ownerType := rep.Summary.Labels.Owner, rep.Summary.Labels.OwnerType
 	sameEntity := func(at attribution, addr string) bool {
-		return owner != "" && at.Label.Type == ownerType && displayEntity(at, addr) == owner
+		return addr == req.address || (owner != "" && at.Label.Type == ownerType && displayEntity(at, addr) == owner)
 	}
 	for _, d := range dirs {
 		attributed[d] = new(big.Int)
@@ -1050,6 +1051,8 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 			}
 			continue
 		}
+		// A transfer to itself is no contact, so it raises no flag.
+		isSelf := c.Address == req.address
 		aboveDust := c.RawMax != nil && c.RawMax.Cmp(dustRaw) > 0
 		if aboveDust {
 			// A self-transfer (the counterparty names the target's own entity) does
@@ -1069,7 +1072,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 				floorFrom = map[string]any{"counterparty": c.Address, "direction": c.Dir.String(), "entity": displayEntity(at, c.Address),
 					"entity_type": at.Label.Type, "amount": formatUnits(c.Raw, asset.Decimals), "transfers": c.Transfers, "evidence_txs": c.TxAboveDust}
 			}
-			if hit, ok := m.firstTypeIn(cl, sanctionsTypes); ok {
+			if hit, ok := m.firstTypeIn(cl, sanctionsTypes); ok && !isSelf {
 				// The flag names the sanctions row itself, even when another
 				// type of the same address wins the attribution.
 				named := attribution{Label: hit, Entity: m.rowEntity(hit.Row)}
@@ -1083,7 +1086,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 					"amount":            formatUnits(c.Raw, asset.Decimals), "transfers": c.Transfers, "first": c.First, "last": c.Last,
 				}})
 			}
-		} else if m.maxWeight(cl, req.weights) >= 100 {
+		} else if !isSelf && m.maxWeight(cl, req.weights) >= 100 {
 			rep.Flags = append(rep.Flags, flagOut{Type: "risky_dust", EvidenceTxs: c.Tx, Detail: map[string]any{
 				"counterparty": c.Address, "direction": c.Dir.String(), "entity": displayEntity(at, c.Address), "entity_type": at.Label.Type,
 				"amount": formatUnits(c.Raw, asset.Decimals), "transfers": c.Transfers,
@@ -1231,7 +1234,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 
 	// Risk in other assets: a labelled 1-hop counterparty that is not native dust only.
 	for _, c := range other.rows {
-		if !slices.Contains(dirs, c.Dir) || c.Transfers <= c.NativeDust {
+		if !slices.Contains(dirs, c.Dir) || c.Transfers <= c.NativeDust || c.Address == req.address {
 			continue
 		}
 		cl := classOf(c.Address)
