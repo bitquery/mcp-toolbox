@@ -23,6 +23,7 @@ package riskreport
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -124,14 +125,17 @@ func sentence(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:] + "."
 }
 
+// short is a label value or a list's name for an entity as the document prints
+// it: it is data, so it stays on its line, and short.
+func short(v string) string {
+	return strings.ToValidUTF8(truncate(strings.Join(strings.Fields(v), " "), markdownLabelLen), "")
+}
+
 // ownLabelLine is what the labels say about the reported address itself; "" when
 // they say nothing. It is printed beside the score and says it is not in it: the
 // score covers the funds the address received and sent, whatever the address is.
-func ownLabelLine(s *summaryOut) string {
-	// A label value is data: it stays on this line, and short.
-	short := func(v string) string {
-		return strings.ToValidUTF8(truncate(strings.Join(strings.Fields(v), " "), markdownLabelLen), "")
-	}
+func ownLabelLine(rep *reportOut) string {
+	s := &rep.Summary
 	l := s.Labels
 	var parts []string
 	switch l.Owner {
@@ -158,7 +162,11 @@ func ownLabelLine(s *summaryOut) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return "Own label of the address (not part of the score, which covers the funds it received and sent): " + strings.Join(parts, "; ") + "."
+	scored := "not part of the score, which covers the funds it received and sent"
+	if rep.Score.OwnListing != nil {
+		scored = "only its sanctions listing, the next line, is part of the score; the rest covers the funds it received and sent"
+	}
+	return "Own label of the address (" + scored + "): " + strings.Join(parts, "; ") + "."
 }
 
 // markdownReport renders a report as a concise document.
@@ -183,9 +191,16 @@ func markdownReport(rep *reportOut) string {
 	emptyScored := len(sc.TopDrivers) == 0 && sc.DirectFloor == 0 &&
 		(rep.Exposure == noExposure || rep.Exposure == noExposureFlagged)
 	fmt.Fprintf(&b, "## Score: %.1f / 100 (%s)\n\n", sc.Value, band(sc.Value))
-	fmt.Fprintf(&b, "score = max(received %s, sent %s, direct_floor %.2f) = %.1f\n\n",
-		scorePart(sc.ReceivedScore), scorePart(sc.SentScore), sc.DirectFloor, sc.Value)
-	if own := ownLabelLine(&rep.Summary); own != "" {
+	ownTerm := ""
+	if sc.OwnListing != nil {
+		ownTerm = fmt.Sprintf(", own_listing %.2f", *sc.OwnListing)
+	}
+	fmt.Fprintf(&b, "score = max(received %s, sent %s, direct_floor %.2f%s) = %.1f\n\n",
+		scorePart(sc.ReceivedScore), scorePart(sc.SentScore), sc.DirectFloor, ownTerm, sc.Value)
+	if own := ownLabelLine(rep); own != "" {
+		fmt.Fprintf(&b, "%s\n\n", own)
+	}
+	if own := ownListLine(rep); own != "" {
 		fmt.Fprintf(&b, "%s\n\n", own)
 	}
 	if sc.DirectFloorFrom != nil {
@@ -200,6 +215,8 @@ func markdownReport(rep *reportOut) string {
 		}
 	case sc.DirectFloor > 0:
 		fmt.Fprintf(&b, "- none: the score is the direct floor (see above); no scored-flow shares apply\n")
+	case sc.OwnListing != nil && *sc.OwnListing > 0:
+		fmt.Fprintf(&b, "- none: the score is the address's own listing (see above); no scored-flow shares apply\n")
 	case emptyScored:
 		fmt.Fprintf(&b, "- none: %s\n", emptyFlowReason(rep))
 	default:
@@ -360,6 +377,7 @@ func writeFlagHeadlines(b *strings.Builder, rep *reportOut) {
 			}
 		}
 		fmt.Fprintf(b, "%s\n", line)
+		writeListMatches(b, byType[fo.key])
 	}
 }
 
@@ -390,6 +408,12 @@ func flagHeadlineDetail(key string, fs []flagOut) string {
 	case "poisoning":
 		return fmt.Sprintf("%d look-alike(s)", intOf(fs[0].Detail["count"]))
 	case "direct_sanctions", "risky_dust", "other_asset_direct_risk":
+		// The flag about the address itself has no amount: beside others it is
+		// named after them.
+		self := ""
+		if rest := slices.DeleteFunc(slices.Clone(fs), func(f flagOut) bool { return f.Detail["direction"] == selfDirection }); len(rest) > 0 && len(rest) < len(fs) {
+			fs, self = rest, "; also the address itself"
+		}
 		d := fs[0].Detail
 		et, _ := d["entity_type"].(string)
 		dir, _ := d["direction"].(string)
@@ -404,7 +428,7 @@ func flagHeadlineDetail(key string, fs []flagOut) string {
 		if len(fs) > 1 {
 			s += fmt.Sprintf(" +%d more", len(fs)-1)
 		}
-		return s
+		return s + self
 	}
 	return ""
 }

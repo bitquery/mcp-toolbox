@@ -122,6 +122,16 @@ func csvStatus(rep *reportOut) string {
 	if len(flags) > 0 {
 		parts = append(parts, "flags found: "+strings.Join(flags, ", "))
 	}
+	if own := listNames(selfLists(rep)); own != "" {
+		parts = append(parts, fmt.Sprintf("the address itself is on a sanctions list (%s), own_listing %g in the score", own, *rep.Score.OwnListing))
+	}
+	if d := ownSanctionsLabel(rep.Flags); d != nil {
+		scored := "not part of the score"
+		if rep.Score.OwnListing != nil {
+			scored = fmt.Sprintf("own_listing %g in the score", *rep.Score.OwnListing)
+		}
+		parts = append(parts, fmt.Sprintf("the address itself carries a %v label (%v), %s", d["entity_type"], d["label_source_class"], scored))
+	}
 	return strings.Join(parts, "; ")
 }
 

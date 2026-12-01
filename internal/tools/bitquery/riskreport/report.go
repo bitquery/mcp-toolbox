@@ -114,9 +114,12 @@ type scoreOut struct {
 	// The counterparty that set the direct floor, so a score is never
 	// unexplained when the connections hold nothing above min_amount_usd.
 	DirectFloorFrom map[string]any `json:"direct_floor_from,omitempty"`
-	Formula         string         `json:"formula"`
-	WeightsUsed     map[string]any `json:"weights_used"`
-	TopDrivers      []driver       `json:"top_drivers"`
+	// OwnListing is what a sanctions list that names the reported address itself,
+	// published or as a label, puts under the score; absent when none does.
+	OwnListing  *float64       `json:"own_listing,omitempty"`
+	Formula     string         `json:"formula"`
+	WeightsUsed map[string]any `json:"weights_used"`
+	TopDrivers  []driver       `json:"top_drivers"`
 }
 
 type connectionOut struct {
@@ -224,6 +227,9 @@ type paramsOut struct {
 	Notes          []string          `json:"notes"`
 	// The five invariants of view all, each "ok" or what it found.
 	Invariants map[string]string `json:"invariants,omitempty"`
+	// SanctionsLists identifies the published lists the report's addresses were
+	// matched against; absent when none is configured.
+	SanctionsLists *sanctionsListsOut `json:"sanctions_lists,omitempty"`
 	// DataAsOf is the report's pin: every statement read the chain strictly
 	// before it (also window.before_time).
 	DataAsOf    string `json:"data_as_of"`
@@ -533,6 +539,9 @@ func intPtr(n int) *int { return &n }
 
 func (t Tool) run(ctx context.Context, p map[string]any) (any, util.ToolboxError) {
 	start := time.Now()
+	if t.m.lists.failed() {
+		return nil, util.NewAgentError(sanctionsListsRefusal, nil)
+	}
 	if t.chains == nil || t.labels == nil {
 		return nil, util.NewClientServerError("the risk report is not initialized with its sources", 500, nil)
 	}
@@ -616,6 +625,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	// moment the data is as of.
 	rep.Params.Window["before_time"] = req.w.Before.UTC().Format(time.RFC3339)
 	rep.Params.DataAsOf = req.w.Before.UTC().Format(time.RFC3339)
+	m.lists.describe(&rep.Params, req.chain)
 
 	// 1. Every asset of the address.
 	var assets assetsResult
@@ -730,6 +740,8 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	var other otherResult
 	cpIn := cpInput{Addr: req.address, Asset: asset, W: req.w, FirstIn: row.firstIn, MinRaw: minRaw, DustRaw: dustRaw,
 		NativeDust: th.NativeDustUnits, NativeDustRaw: nativeDustRaw, EarlyDays: th.PassThroughDays, Limit: th.CounterpartyLimit}
+	var listsTooMany bool
+	cpIn.First, listsTooMany = m.lists.first(req.chain, req.chain == "bitcoin" || assets.mayExceed(int64(th.CounterpartyLimit)))
 	if req.chain == "bitcoin" {
 		edges, other, err = ex.counterpartiesBitcoin(ctx, cpIn)
 	} else if req.chain == "ethereum" {
@@ -740,8 +752,10 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	if err != nil {
 		return nil, err
 	}
+	cutListed := false
 	for _, d := range []direction{received, sent} {
 		if tot := edges.total[d]; tot.counterparties > int64(countDir(edges.rows, d)) {
+			cutListed = true
 			// View all lists every cut, with its amount, after the search.
 			if req.view != "all" {
 				// The ones past the limit were not looked up, for an entity or a flag.
@@ -774,9 +788,18 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 			}
 		}
 		if n := other.total[d]; n > int64(countContacts(other.rows, d)) {
+			cutListed = true
 			rep.Params.Cuts = append(rep.Params.Cuts, cutOut{Reason: "other_asset_counterparty_limit", Direction: d.String(), Counterparts: n - int64(countContacts(other.rows, d)),
 				Note: "counterparties in other assets with the fewest transfers were not looked up for labels or poisoning"})
 		}
+	}
+
+	switch {
+	case !cutListed:
+	case listsTooMany:
+		rep.Params.Notes = append(rep.Params.Notes, "the published sanctions lists hold more addresses of this chain than one read can ask for, so a listed counterparty past the counterparty limit is not matched")
+	case len(cpIn.First) > 0:
+		rep.Params.Notes = append(rep.Params.Notes, "of the counterparties found, those on a published sanctions list were looked up whatever their amount")
 	}
 
 	// 4. Labels of the target and every counterparty.
@@ -803,7 +826,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		if c, ok := classified[a]; ok {
 			return c
 		}
-		c := m.classify(req.chain, labels[a])
+		c := m.classify(req.chain, m.lists.withRow(req.chain, a, labels[a]))
 		for _, u := range c.Unmapped {
 			unmapped[u] = true
 		}
@@ -861,6 +884,10 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		rep.Summary.Labels.Owner = displayEntity(at, req.address)
 		rep.Summary.Labels.OwnerType = at.Label.Type
 		rep.Summary.Labels.OtherTypes = at.OtherTypes
+	}
+	self, ownListing := m.selfFlag(req.chain, req.address, own, req.weights)
+	if self != nil {
+		rep.Flags = append(rep.Flags, *self)
 	}
 	for _, r := range append(slices.Clone(own.Attributes), own.Evidence...) {
 		tag := r.LabelType + ":" + r.Value
@@ -926,7 +953,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		key := at.Label.Type + "\x00" + name
 		conn, ok := conns[key]
 		if !ok {
-			class := m.sourceClass(at.Label.Row.Source)
+			class := m.rowClass(at.Label.Row)
 			if at.SourceClass != "" {
 				class = at.SourceClass
 			}
@@ -1045,10 +1072,10 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 			if hit, ok := m.firstTypeIn(cl, sanctionsTypes); ok {
 				// The flag names the sanctions row itself, even when another
 				// type of the same address wins the attribution.
-				named := attribution{Label: hit, Entity: m.entityKey(hit.Row.LabelType, hit.Row.Value)}
+				named := attribution{Label: hit, Entity: m.rowEntity(hit.Row)}
 				rep.Flags = append(rep.Flags, flagOut{Type: "direct_sanctions", EvidenceTxs: c.TxAboveDust, Detail: map[string]any{
 					"counterparty": c.Address, "direction": c.Dir.String(), "entity": displayEntity(named, c.Address), "entity_type": hit.Type,
-					"label_value": hit.Row.Value, "label_source": hit.Row.Source, "label_source_class": m.sourceClass(hit.Row.Source),
+					"label_value": hit.Row.Value, "label_source": hit.Row.Source, "label_source_class": m.rowClass(hit.Row),
 					// When the label was recorded, beside the transfer times: a transfer
 					// before a designation is not a breach, and the labels source holds
 					// the insert time, not the designation date.
@@ -1175,6 +1202,11 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 	rep.Summary.AttributedPct = round(100*ratio(totalAttributed, totalBase), 2)
 	rep.Score = scoreOut{Formula: formulaText, WeightsUsed: req.weights.used(), DirectFloor: round(directFloor, 2), DirectFloorFrom: floorFrom}
 	best := directFloor
+	if ownListing != nil {
+		v := round(*ownListing, 2)
+		rep.Score.OwnListing, rep.Score.Formula = &v, formulaListed
+		best = max(best, *ownListing)
+	}
 	for _, d := range dirs {
 		if s, ok := req.weights.dirScore(amounts[d], d); ok {
 			v := round(s, 2)
@@ -1214,6 +1246,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 			}})
 		}
 	}
+	m.lists.annotate(rep.Flags, req.chain)
 
 	// Poisoning.
 	looks := findLookalikes(poisoningInput{Target: req.address, Asset: edges.rows, Other: other.rows, DustRaw: dustRaw, CapRaw: capRaw,
@@ -1373,7 +1406,7 @@ func (m *method) firstTypeIn(a addressLabels, types []string) (typedLabel, bool)
 func (m *method) maxWeight(a addressLabels, w weights) float64 {
 	best := 0.0
 	for _, l := range a.Types {
-		if m.rowIsCommunity(l.Row.Source) {
+		if m.rowIsCommunity(l.Row) {
 			continue
 		}
 		if tw, ok := w.types[l.Type]; ok && tw.Weight > best {

@@ -245,13 +245,13 @@ FROM (
   UNION ALL
 %[3]s
 )
-ORDER BY Dir, R DESC, if(R = 1, raw, toUInt256(n)) DESC, C
+ORDER BY Dir, R DESC, %[6]sif(R = 1, raw, toUInt256(n)) DESC, C
 LIMIT %[4]d BY Dir, R
 %[5]s
 FORMAT JSON`, ethHex("C"),
 		side("in", ethReceiver, "Transfer_Receiver", "Transfer_Sender", "toUInt256(0)"),
 		side("out", ethSender, "Transfer_Sender", "Transfer_Receiver", early),
-		in.Limit, settings(in.MaxRows, 4*in.Limit+10, in.MaxSecs))
+		in.Limit, settings(in.MaxRows, 4*in.Limit+10, in.MaxSecs), cpFirstTerm(in.First, ethRaw))
 }
 
 // assetsEth totals every asset of the address on Ethereum. It mirrors
@@ -470,6 +470,10 @@ func (e *executor) counterpartiesEth(ctx context.Context, in cpInput) (edgesResu
 		other.rows = append(other.rows, contact{Dir: d, Address: addr, Transfers: asInt(r["n"]), NativeDust: asInt(r["n_native_dust"]),
 			NativeAboveDust: asInt(r["n_native_above"]), Imitations: asStrings(r["Imitations"]), First: asStr(r["First"]), Tx: asStrings(r["Tx"])})
 		other.total[d] = asInt(r["Dir_Counterparties"])
+	}
+	if len(in.First) > 0 {
+		byAmount(edges.rows)
+		byTransferCount(other.rows)
 	}
 	return edges, other, nil
 }

@@ -66,11 +66,11 @@ func labelOf(typ, value, source string) map[string]any {
 	return map[string]any{"label_type": typ, "label_value": value, "source": source, "recorded_at": "2026-05-01 00:00:00"}
 }
 
-// A report on an address that is itself sanctioned says so in the text, beside
-// the score and outside it.
+// A report on an address that a label calls sanctioned says so in the text, beside
+// the score and, the label being no sanctions list's, outside it.
 func TestMarkdownPrintsOwnLabel(t *testing.T) {
 	own := []map[string]any{
-		labelOf("sanctioned-entity", "sanctioned-xinbi-guarantee", "ofac"),
+		labelOf("sanctioned-entity", "sanctioned-xinbi-guarantee", "vendor-x"),
 		labelOf("issuer-blocked-usdt", "banned-by-usdt", "workflow:stablecoin-issuer-ban-v1"),
 		labelOf("risk-flag", "risk-flag-xinbi-guarantee", "vendor-x"),
 	}
@@ -87,9 +87,18 @@ func TestMarkdownPrintsOwnLabel(t *testing.T) {
 		t.Errorf("the own-label line is not in the score section (score %d, own %d, exposure %d)", s, o, e)
 	}
 	// Outside it: the score, its parts and its drivers are those of the same
-	// report on an address without a label.
+	// report on an address without a label. Beside its own line a sanctions label
+	// changes the flag about the address itself and what points at the flags.
 	plain := ownLabelMarkdown(t, nil)
-	if strings.Replace(md, line+"\n\n", "", 1) != plain {
+	rest := strings.NewReplacer(line+"\n\n", "",
+		"- direct sanctions: found (Sanctions (self))\n  - the address itself: the label sanctioned-xinbi-guarantee (vendor), recorded 2026-05-01 00:00:00 (not part of the score)\n", "- direct sanctions: not_found\n",
+		noExposureFlagged, noExposure).Replace(md)
+	if rest != plain {
+		t.Errorf("the own label changed more than its own line and flag:\n--- labelled\n%s\n--- unlabelled\n%s", md, plain)
+	}
+	// Another label changes its own line only.
+	md = ownLabelMarkdown(t, own[1:])
+	if strings.Replace(md, ownLine(md)+"\n\n", "", 1) != plain {
 		t.Errorf("the own label changed more than its own line:\n--- labelled\n%s\n--- unlabelled\n%s", md, plain)
 	}
 	if !strings.Contains(md, "## Score: 45.0 / 100") {
@@ -137,10 +146,10 @@ func TestMarkdownOwnLabelIsBounded(t *testing.T) {
 	}
 }
 
-// The json report is untouched: the labels stay where they were, and nothing
-// else differs from the report of an unlabelled address.
+// In the json report the labels stay where they were and the score is that of
+// an unlabelled address, the label being no sanctions list's.
 func TestOwnLabelLeavesJSONAlone(t *testing.T) {
-	out := decode(t, ownLabelReport(t, "json", []map[string]any{labelOf("sanctioned-entity", "sanctioned-xinbi-guarantee", "ofac")}))
+	out := decode(t, ownLabelReport(t, "json", []map[string]any{labelOf("sanctioned-entity", "sanctioned-xinbi-guarantee", "vendor-x")}))
 	l := out["summary"].(map[string]any)["labels"].(map[string]any)
 	if len(l) != 3 || l["owner"] != "xinbi-guarantee" || l["owner_type"] != "Sanctions" || l["tags"] == nil {
 		t.Errorf("summary.labels = %v", l)

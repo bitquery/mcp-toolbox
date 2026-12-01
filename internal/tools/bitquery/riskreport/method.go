@@ -171,6 +171,10 @@ type MethodConfig struct {
 	// ExchangeGuard keeps an outside provider's risk label on an exchange's own
 	// address out of the score. Omitted, nothing is guarded.
 	ExchangeGuard *ExchangeGuardConfig `yaml:"exchangeGuard"`
+	// SanctionsLists names the data file of published sanctions address lists: a
+	// listed address counts as one Sanctions label of a sanctions list
+	// (sanctions.go). Omitted, no list is matched.
+	SanctionsLists *SanctionsListsConfig `yaml:"sanctionsLists"`
 }
 
 // ExchangeGuardConfig is the exchangeGuard block. On an address that carries a
@@ -277,6 +281,7 @@ type method struct {
 	sourcePref         []string
 	classRank          []string
 	guard              *compiledGuard
+	lists              *sanctionsLists
 	th                 Thresholds
 	assetUSD           map[string]map[string]float64
 	coverage           map[string]string
@@ -393,6 +398,9 @@ func compileMethod(mc MethodConfig) (*method, error) {
 		return nil, err
 	}
 	m.guard = guard
+	if m.lists, err = m.compileSanctionsLists(mc.SanctionsLists); err != nil {
+		return nil, err
+	}
 	for chain, assets := range m.assetUSD {
 		for asset, usd := range assets {
 			if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
@@ -529,6 +537,24 @@ func (m *method) sourceClass(source string) string {
 	return ""
 }
 
+// rowClass is the class of a label row's source: a list's row is of the
+// sanctions-list class, any other is classed by labelSources.
+func (m *method) rowClass(r labelRow) string {
+	if r.FromList {
+		return sanctionsListClass
+	}
+	return m.sourceClass(r.Source)
+}
+
+// rowEntity names the entity a label row stands for: a list's row carries its
+// name as the list prints it, any other goes through entityKey.
+func (m *method) rowEntity(r labelRow) string {
+	if r.FromList {
+		return r.Value
+	}
+	return m.entityKey(r.LabelType, r.Value)
+}
+
 // communityClass is the lowest-trust label source class the eligibility rule
 // targets: its rows never set the direct floor or fire the dust flag, and are
 // excluded from score-driving selection when the address carries a higher-class
@@ -550,9 +576,9 @@ func (m *method) classRankOf(class string) int {
 	return len(m.classRank)
 }
 
-// rowIsCommunity reports whether a label source is of the community class.
-func (m *method) rowIsCommunity(source string) bool {
-	return m.sourceClass(source) == communityClass
+// rowIsCommunity reports whether a label row's source is of the community class.
+func (m *method) rowIsCommunity(r labelRow) bool {
+	return m.rowClass(r) == communityClass
 }
 
 // attributionIsCommunity reports whether the row a direction was attributed to
@@ -563,7 +589,7 @@ func (m *method) attributionIsCommunity(at attribution) bool {
 	if at.SourceClass != "" {
 		return at.SourceClass == communityClass
 	}
-	return m.rowIsCommunity(at.Label.Row.Source)
+	return m.rowIsCommunity(at.Label.Row)
 }
 
 // entityKey names the entity a label value stands for; "" = it names none.
