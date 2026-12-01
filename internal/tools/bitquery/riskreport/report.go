@@ -25,6 +25,7 @@ import (
 	"math/big"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -951,7 +952,9 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 			}
 			sameEntityByType[d][at.Label.Type].Add(sameEntityByType[d][at.Label.Type], raw)
 		}
-		key := at.Label.Type + "\x00" + name
+		// What the address sent itself is a row of its own: another address of the
+		// same name and type can be scored.
+		key := at.Label.Type + "\x00" + name + "\x00" + strconv.FormatBool(self)
 		conn, ok := conns[key]
 		if !ok {
 			class := m.rowClass(at.Label.Row)

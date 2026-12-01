@@ -15,9 +15,12 @@
 package riskreport
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/googleapis/mcp-toolbox/internal/tools"
 )
 
 // A report of 2026-12-01 on a sanctioned Ethereum address named the address
@@ -100,6 +103,39 @@ func TestTheAddressIsNotItsOwnCounterparty(t *testing.T) {
 		}
 	}
 
+	// Another address of the name and type that only a direction gives it: what it
+	// sent that address is scored, what it sent itself is not, whichever row comes
+	// first, and every form of the report tells them apart.
+	for _, selfFirst := range []bool{false, true} {
+		chain := tron(plainSender)
+		if selfFirst {
+			chain.edges[2], chain.edges[3] = chain.edges[3], chain.edges[2]
+		}
+		rows := map[string][]map[string]any{at5Target: own[at5Target], plainSender: {labelOf("gambling", "example-casino", "vendor-x")}}
+		run := func(format string) any {
+			tool := newTestTool(t, chain, &fakeLabels{rows: rows})
+			return invokeReport(t, tool, chain, map[string]any{"chain": "tron", "address": at5Target, "view": "direct", "direction": "sent", "format": format})
+		}
+		o := decode(t, run("json"))
+		if sc := o["score"].(map[string]any); sc["sent_score"] != float64(75) || sc["direct_floor_from"].(map[string]any)["counterparty"] != plainSender {
+			t.Errorf("self first %v: score %v", selfFirst, sc)
+		}
+		var got []string
+		for _, c := range o["connections"].([]any) {
+			cm := c.(map[string]any)
+			got = append(got, fmt.Sprintf("%v %v %v", cm["entity"], cm["sent"], cm["same_entity"] == true))
+		}
+		if want := []string{"example-casino 600.000000 false", "example-casino 400.000000 true"}; !slices.Equal(got, want) {
+			t.Errorf("self first %v: connections %q, want %q", selfFirst, got, want)
+		}
+		doc := run("csv").(tools.TextResult).Text
+		for _, want := range []string{"example-casino,Gambling,,0.000000,,600.000000,1,cc\n", "example-casino,Gambling,Same entity (not scored),0.000000,,400.000000,1,bb\n"} {
+			if !strings.Contains(doc, want) {
+				t.Errorf("self first %v: csv\n%s\nwant %s", selfFirst, doc, want)
+			}
+		}
+	}
+
 	// At or below dust.
 	dust := tron(plainSender)
 	dust.edges = []map[string]any{
@@ -114,12 +150,13 @@ func TestTheAddressIsNotItsOwnCounterparty(t *testing.T) {
 	}
 
 	// Ethereum, the address as a checksum spells it.
+	const typed = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01"
+	lower := strings.ToLower(typed)
 	totals := [4]string{"1", "1", "6000000000000000000", "6000000000000000000"}
 	eth := &fakeEthChain{price: "2500", assets: []map[string]any{ethNativeAssetRow("6000000000000000000", "0", 1, 0)},
 		edges: []map[string]any{edgeRow("in", ethPlain, "6000000000000000000", "6000000000000000000", "6000000000000000000", 1, totals, "aa")},
-		other: []map[string]any{edgeRow("in", ethTarget, "500", "500", "500", 2, totals, "bb"), edgeRow("out", ethTarget, "500", "500", "500", 2, totals, "bb")}}
-	et := newEthTestToolWith(t, eth, &fakeLabels{rows: map[string][]map[string]any{ethTarget: {ofac()}}}, nil)
-	typed := "0x" + strings.ToUpper(strings.TrimPrefix(ethTarget, "0x"))
+		other: []map[string]any{edgeRow("in", lower, "500", "500", "500", 2, totals, "bb"), edgeRow("out", lower, "500", "500", "500", 2, totals, "bb")}}
+	et := newEthTestToolWith(t, eth, &fakeLabels{rows: map[string][]map[string]any{lower: {ofac()}}}, nil)
 	o = decode(t, invokeReport(t, et, eth, map[string]any{"chain": "ethereum", "address": typed, "asset": "ETH"}))
 	if got := counterparties(o, "other_asset_direct_risk"); got != nil {
 		t.Errorf("ethereum: other_asset_direct_risk names %q", got)
