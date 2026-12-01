@@ -138,7 +138,7 @@ entityKey:
 
 # Where a label came from, printed on each row as label_source_class. First match wins.
 labelSources:
-  - {match: '^(ofac|uk-ofsi|eu-sanctions|france-gels|israel-nbctf|japan-mof)$', class: sanctions-list}
+  - {match: '^(ofac|uk-ofsi|eu-sanctions|france-gels|israel-nbctf|japan-mof|labels-processor:sanctions)$', class: sanctions-list}
   - {match: 'heuristic',                                   class: heuristic}
   - {match: '^bitcoinabuse$',                             class: community}
   - {match: '^workflow:research-',                        class: research}
@@ -149,7 +149,7 @@ labelSources:
 # entity differently (OFAC's xinbi-guarantee, the UK's xinbi-company-limited) give one stable name,
 # and the other list shows in the row's other_sources. Merging such names is left to the labels
 # pipeline; nothing time-dependent decides it.
-sourcePreference: [ofac, uk-ofsi, eu-sanctions, france-gels, israel-nbctf, japan-mof]
+sourcePreference: [ofac, uk-ofsi, eu-sanctions, france-gels, israel-nbctf, japan-mof, 'labels-processor:sanctions']
 
 thresholds:
   dust_usd: 5
