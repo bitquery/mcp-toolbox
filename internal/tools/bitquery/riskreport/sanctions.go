@@ -627,6 +627,35 @@ func (l *sanctionsLists) annotate(flags []flagOut, chain string) {
 	}
 }
 
+// listLabel is one label of a published sanctions list.
+type listLabel struct {
+	Value      string `json:"label_value"`
+	Source     string `json:"label_source"`
+	RecordedAt string `json:"label_recorded_at"`
+}
+
+// listLabels are the labels of sanctions-list sources among rows of the given
+// types, each value once (from the source that names an entity first), in the
+// order that names an entity. One of them is the label_value of a flag or
+// connection; an address can be on several lists. A row of a published list
+// (sanctionsLists) is in sanctions_lists.
+func (m *method) listLabels(rows []typedLabel, types ...string) []listLabel {
+	var ls []typedLabel
+	for _, l := range rows {
+		if slices.Contains(types, l.Type) && !l.Row.FromList && m.rowClass(l.Row) == sanctionsListClass {
+			ls = append(ls, l)
+		}
+	}
+	sort.SliceStable(ls, func(i, j int) bool { return m.rowBefore(ls[i], ls[j]) })
+	var out []listLabel
+	for _, l := range ls {
+		if !slices.ContainsFunc(out, func(o listLabel) bool { return o.Value == l.Row.Value }) {
+			out = append(out, listLabel{Value: l.Row.Value, Source: l.Row.Source, RecordedAt: l.Row.RecordedAt})
+		}
+	}
+	return out
+}
+
 // selfFlag is the direct_sanctions flag about the reported address itself, when
 // a list names it or a label of its own is of a direct sanctions type, and the
 // term of the score it sets; nil when there is none. Only a sanctions list sets
@@ -669,6 +698,9 @@ func (m *method) selfFlag(chain, addr string, own addressLabels, w weights) (*fl
 	if len(on) == 0 || hit.Type != sanctionsListType {
 		d["label_value"], d["label_source"], d["label_source_class"] = hit.Row.Value, hit.Row.Source, m.rowClass(hit.Row)
 		d["label_recorded_at"] = hit.Row.RecordedAt
+		if ls := m.listLabels(own.Types, m.th.DirectSanctionsTypes...); len(ls) > 0 {
+			d["list_labels"] = ls
+		}
 	}
 	return &flagOut{Type: "direct_sanctions", EvidenceTxs: []string{}, Detail: d}, term
 }
@@ -748,24 +780,41 @@ func ownListLine(rep *reportOut) string {
 	d := ownSanctionsLabel(rep.Flags)
 	if len(parts) > 0 {
 		if d != nil {
-			parts = append(parts, "the label "+ownLabelText(d, ""))
+			parts = append(parts, "the "+ownLabelText(d, ""))
 		}
 		return fmt.Sprintf("The address itself is on a sanctions list (own_listing %.2f in the score): %s.", *rep.Score.OwnListing, strings.Join(parts, "; "))
 	}
 	if d != nil && rep.Score.OwnListing != nil {
-		return fmt.Sprintf("The address itself carries a label of a sanctions list (own_listing %.2f in the score): %s.", *rep.Score.OwnListing, ownLabelText(d, ""))
+		what, labels := "a label of a sanctions list", strings.TrimPrefix(ownLabelText(d, ""), "label ")
+		if l, ok := strings.CutPrefix(labels, "labels "); ok {
+			what, labels = "labels of sanctions lists", l
+		}
+		return fmt.Sprintf("The address itself carries %s (own_listing %.2f in the score): %s.", what, *rep.Score.OwnListing, labels)
 	}
 	return ""
 }
 
 // ownLabelText is the label of ownSanctionsLabel in words: its value, what is
-// said after it, and when it was recorded, if it says.
+// said after it, and when it was recorded, if it says; of several labels of
+// published lists, each.
 func ownLabelText(d map[string]any, after string) string {
-	s := short(fmt.Sprint(d["label_value"])) + after
-	if at, _ := d["label_recorded_at"].(string); at != "" {
-		s += ", recorded " + at
+	one := func(value, at string) string {
+		s := short(value) + after
+		if at != "" {
+			s += ", recorded " + at
+		}
+		return s
 	}
-	return s
+	ls, _ := d["list_labels"].([]listLabel)
+	if len(ls) < 2 {
+		at, _ := d["label_recorded_at"].(string)
+		return "label " + one(fmt.Sprint(d["label_value"]), at)
+	}
+	var parts []string
+	for _, l := range ls {
+		parts = append(parts, one(l.Value, l.RecordedAt))
+	}
+	return "labels " + strings.Join(parts, "; ")
 }
 
 // writeListMatches lists under a flag's headline the list matches its rows rest
@@ -778,7 +827,7 @@ func writeListMatches(b *strings.Builder, fs []flagOut) {
 		if d["label_source_class"] == sanctionsListClass {
 			scored = "own_listing in the score"
 		}
-		lines = append(lines, fmt.Sprintf("  - the address itself: the label %s (%s)", ownLabelText(d, fmt.Sprintf(" (%v)", d["label_source_class"])), scored))
+		lines = append(lines, fmt.Sprintf("  - the address itself: the %s (%s)", ownLabelText(d, fmt.Sprintf(" (%v)", d["label_source_class"])), scored))
 	}
 	for _, f := range fs {
 		on, _ := f.Detail["sanctions_lists"].([]listMatch)

@@ -142,8 +142,8 @@ func eqStamp(s string) string {
 // what the list adds to a flag. label_source_class, the entity, the amounts, the
 // score, the cuts and every other field are compared.
 var (
-	eqConnExcluded = []string{"label_value", "label_source", "label_recorded_at"}
-	eqFlagExcluded = []string{"label_value", "label_source", "label_recorded_at", "list_source", "sanctions_lists"}
+	eqConnExcluded = []string{"label_value", "label_source", "label_recorded_at", "list_labels"}
+	eqFlagExcluded = []string{"label_value", "label_source", "label_recorded_at", "list_labels", "list_source", "sanctions_lists"}
 )
 
 func eqNormal(t *testing.T, out map[string]any) map[string]any {

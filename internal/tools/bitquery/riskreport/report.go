@@ -149,12 +149,16 @@ type connectionOut struct {
 	LabelSource      string   `json:"label_source"`
 	LabelSourceClass string   `json:"label_source_class"`
 	LabelRecordedAt  string   `json:"label_recorded_at"`
+	// Every label of a published sanctions list its addresses have, of this type:
+	// label_value names one.
+	ListLabels []listLabel `json:"list_labels,omitempty"`
 	// The other sources that give this address the same entity type.
 	OtherSources []string `json:"other_sources,omitempty"`
 	Addresses    []string `json:"addresses"`
 	EvidencePath []string `json:"evidence_path"`
 
 	recvRaw, sentRaw *big.Int
+	listRows         []typedLabel
 }
 
 // unnamedOut is a 1-hop counterparty with no entity label: its amounts are
@@ -996,6 +1000,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		}
 		if !slices.Contains(conn.Addresses, addr) {
 			conn.Addresses = append(conn.Addresses, addr)
+			conn.listRows = append(conn.listRows, cl.Types...)
 		}
 		if d == received {
 			conn.recvRaw.Add(conn.recvRaw, raw)
@@ -1079,7 +1084,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 				// The flag names the sanctions row itself, even when another
 				// type of the same address wins the attribution.
 				named := attribution{Label: hit, Entity: m.rowEntity(hit.Row)}
-				rep.Flags = append(rep.Flags, flagOut{Type: "direct_sanctions", EvidenceTxs: c.TxAboveDust, Detail: map[string]any{
+				detail := map[string]any{
 					"counterparty": c.Address, "direction": c.Dir.String(), "entity": displayEntity(named, c.Address), "entity_type": hit.Type,
 					"label_value": hit.Row.Value, "label_source": hit.Row.Source, "label_source_class": m.rowClass(hit.Row),
 					// When the label was recorded, beside the transfer times: a transfer
@@ -1087,7 +1092,11 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 					// the insert time, not the designation date.
 					"label_recorded_at": hit.Row.RecordedAt,
 					"amount":            formatUnits(c.Raw, asset.Decimals), "transfers": c.Transfers, "first": c.First, "last": c.Last,
-				}})
+				}
+				if ls := m.listLabels(cl.Types, sanctionsTypes...); len(ls) > 0 {
+					detail["list_labels"] = ls
+				}
+				rep.Flags = append(rep.Flags, flagOut{Type: "direct_sanctions", EvidenceTxs: c.TxAboveDust, Detail: detail})
 			}
 		} else if !isSelf && m.maxWeight(cl, req.weights) >= 100 {
 			rep.Flags = append(rep.Flags, flagOut{Type: "risky_dust", EvidenceTxs: c.Tx, Detail: map[string]any{
@@ -1150,6 +1159,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		c := conns[k]
 		c.Received = formatUnits(c.recvRaw, asset.Decimals)
 		c.Sent = formatUnits(c.sentRaw, asset.Decimals)
+		c.ListLabels = m.listLabels(c.listRows, c.EntityType)
 		rep.Connections = append(rep.Connections, *c)
 	}
 	unnamedLimit := th.UnnamedLimit

@@ -21,10 +21,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -327,7 +327,7 @@ func TestSanctionsListAndLabelOneFlag(t *testing.T) {
 	for i := range a {
 		da, db := a[i]["detail"].(map[string]any), b[i]["detail"].(map[string]any)
 		for k, v := range da {
-			if db[k] != v {
+			if fmt.Sprint(db[k]) != fmt.Sprint(v) {
 				t.Errorf("detail.%s = %v, without the list %v", k, db[k], v)
 			}
 		}
@@ -1249,8 +1249,9 @@ func TestOwnSanctionsLabelFlag(t *testing.T) {
 	}
 	want := map[string]any{"address": at5Target, "direction": "self", "entity": "example-party", "entity_type": "Sanctions",
 		"label_value": "sanctioned-by-ofac-example-party", "label_source": "ofac", "label_source_class": "sanctions-list", "label_recorded_at": "2026-09-16 00:00:00",
-		"note": "the reported address itself carries this label of a sanctions list; it sets own_listing in the score and is not part of the direct floor or the attribution, which cover the funds it received and sent"}
-	if d := f["detail"].(map[string]any); !maps.Equal(d, want) {
+		"list_labels": []any{map[string]any{"label_value": "sanctioned-by-ofac-example-party", "label_source": "ofac", "label_recorded_at": "2026-09-16 00:00:00"}},
+		"note":        "the reported address itself carries this label of a sanctions list; it sets own_listing in the score and is not part of the direct floor or the attribution, which cover the funds it received and sent"}
+	if d := f["detail"].(map[string]any); !reflect.DeepEqual(d, want) {
 		t.Errorf("detail = %v\nwant     %v", d, want)
 	}
 	if ev, ok := f["evidence_txs"].([]any); !ok || len(ev) != 0 {
