@@ -69,9 +69,9 @@ func TestBitqueryRefuseSQLAllows(t *testing.T) {
 		// a scalar whose name starts with a forbidden prefix but is not that call
 		"SELECT filesystemAvailable(), filesystemCapacity() FROM db.t",
 		"SELECT domain(url), URLHash(url) FROM eth_api.events",
-		// a forbidden name inside a literal, comment or heredoc is data
+		// a forbidden name inside a literal or comment is data (a dollar-quoted
+		// token is refused: bitquery_sql_guard_dollar_test.go)
 		"SELECT 'url(' AS s",
-		"SELECT $$ url('http://a') $$ AS s",
 		"-- additional_table_filters\nSELECT 1",
 		"/* s3Cluster('x') */ SELECT 1",
 		// a column or alias named like a function

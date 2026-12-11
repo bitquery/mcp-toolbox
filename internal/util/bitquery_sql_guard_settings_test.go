@@ -71,13 +71,13 @@ func TestBitqueryRefuseCallerSQLAllows(t *testing.T) {
 	cases := []string{
 		"SELECT 1",
 		"SELECT * FROM eth_api.transfers_sender WHERE Transfer_Success = 1 LIMIT 10",
-		// the word lives inside a string literal / comment / heredoc — data, not a clause
+		// the word lives inside a string literal / comment — data, not a clause (a
+		// dollar-quoted token is refused: bitquery_sql_guard_dollar_test.go)
 		"SELECT 'SETTINGS' AS s",
 		"SELECT 'x SETTINGS max_threads = 32' AS note",
 		"-- SETTINGS max_threads = 32\nSELECT 1",
 		"# SETTINGS max_threads = 32\nSELECT 1",
 		"/* SETTINGS max_threads = 32 */ SELECT 1",
-		"SELECT $$ SETTINGS max_threads = 32 $$ AS s",
 		// the SETTINGS substring sits inside a longer identifier, so \b does not fire
 		"SELECT my_settings, settings_v2 FROM eth_api.events",
 		"SELECT count() AS settings_count FROM eth_api.events",

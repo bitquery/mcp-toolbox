@@ -140,7 +140,7 @@ var bitqueryAllowedShow = regexp.MustCompile(`(?i)^` + bitqueryWS + `show[ \t\n\
 // parenthesis). It does not catch the setting vector or an escaped identifier;
 // BitqueryRefuseSQL is the full check the sources call.
 func BitqueryForbiddenTableFunction(statement string) (string, bool) {
-	stripped, _ := bitqueryStripSQL(statement)
+	stripped, _, _ := bitqueryStripSQL(statement)
 	m := bitqueryForbiddenCall.FindStringSubmatch(stripped)
 	if m == nil {
 		return "", false
@@ -150,15 +150,25 @@ func BitqueryForbiddenTableFunction(statement string) (string, bool) {
 
 // BitqueryRefuseSQL returns an agent error when statement reaches outside the
 // server — a forbidden table function, a backslash-escaped quoted identifier
-// (which could hide a forbidden name), or a setting that carries a subquery —
-// and nil otherwise. The sources call it before they send anything.
+// (which could hide a forbidden name), a dollar-quoted token (which hides what
+// follows it from the check), or a setting that carries a subquery — and nil
+// otherwise. The sources call it before they send anything.
 func BitqueryRefuseSQL(statement string) *AgentError {
-	stripped, escapedIdent := bitqueryStripSQL(statement)
+	stripped, escapedIdent, dollarQuoted := bitqueryStripSQL(statement)
 	if escapedIdent {
 		// A quoted identifier that holds a backslash escape is refused whatever
 		// follows: a textual check cannot safely reproduce ClickHouse's decoding,
 		// and nothing of ours writes such a name.
 		return bitqueryRefuse("an escaped identifier")
+	}
+	if dollarQuoted {
+		// The stripper drops a $tag$ ... $tag$ heredoc as data, but the server does
+		// not always read one: with no closing tag $a$ is a plain identifier (measured
+		// 2026-12-11 on the 20.8, 26.8 and Hyperliquid servers: SELECT 1 AS $a$
+		// answers {"$a$":1}), and a 20.8 server has no heredocs at all. What the
+		// check skipped would run unchecked — SELECT 1 AS $a$ SETTINGS ... passed the
+		// SETTINGS refusal — so the statement is refused. Nothing of ours writes one.
+		return bitqueryRefuse("a dollar-quoted string ($...$)")
 	}
 	if m := bitqueryForbiddenCall.FindStringSubmatch(stripped); m != nil {
 		return BitqueryTableFunctionRefused(m[1])
@@ -190,7 +200,7 @@ func BitqueryRefuseCallerSQL(statement string) *AgentError {
 	if refusal := BitqueryRefuseSQL(statement); refusal != nil {
 		return refusal
 	}
-	stripped, _ := bitqueryStripSQL(statement)
+	stripped, _, _ := bitqueryStripSQL(statement)
 	if refusal := bitqueryRefuseSystemDatabase(stripped); refusal != nil {
 		return refusal
 	}
@@ -243,8 +253,11 @@ func bitqueryRefuse(what string) *AgentError {
 // reproduce, so the caller refuses the whole statement. It handles ClickHouse's
 // lexical forms: '...' with \' and ” escapes, "..." and `...` identifiers with
 // the same escapes, $tag$...$tag$ heredocs, -- and # line comments, and /* */
-// block comments (unterminated forms run to the end of the text).
-func bitqueryStripSQL(statement string) (stripped string, escapedIdent bool) {
+// block comments (unterminated forms run to the end of the text). dollarQuoted
+// is true when the text outside literals, comments and quoted identifiers opens
+// a $tag$ heredoc, which the server may read as an identifier instead; the
+// caller refuses the statement.
+func bitqueryStripSQL(statement string) (stripped string, escapedIdent, dollarQuoted bool) {
 	var b strings.Builder
 	b.Grow(len(statement))
 	s := statement
@@ -275,6 +288,7 @@ func bitqueryStripSQL(statement string) (stripped string, escapedIdent bool) {
 		case c == '$':
 			// $tag$ ... $tag$ heredoc (tag may be empty)
 			if end, ok := bitquerySkipHeredoc(s, i); ok {
+				dollarQuoted = true
 				b.WriteByte(' ')
 				i = end
 				continue
@@ -304,7 +318,7 @@ func bitqueryStripSQL(statement string) (stripped string, escapedIdent bool) {
 			i++
 		}
 	}
-	return b.String(), escapedIdent
+	return b.String(), escapedIdent, dollarQuoted
 }
 
 // bitquerySkipQuoted returns the index just past the quoted token that starts
