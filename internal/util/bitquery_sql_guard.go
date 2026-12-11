@@ -223,7 +223,16 @@ func bitqueryRefuseSystemDatabase(stripped string) *AgentError {
 		}
 	}
 	if m := bitqueryDatabaseArgCall.FindStringSubmatch(stripped); m != nil {
-		return BitqueryTableFunctionRefused(m[1])
+		// name the family, never the caller's spelling: mergeTree\w* matches any
+		// suffix, and the refusal is also logged
+		name := "merge"
+		switch lower := strings.ToLower(m[1]); {
+		case lower == "loop":
+			name = "loop"
+		case strings.HasPrefix(lower, "mergetree"):
+			name = "mergeTree*"
+		}
+		return BitqueryTableFunctionRefused(name)
 	}
 	if bitqueryShowStatement.MatchString(stripped) && !bitqueryAllowedShow.MatchString(stripped) {
 		return bitqueryRefuse("a SHOW statement other than SHOW TABLES, SHOW DATABASES, SHOW COLUMNS and SHOW CREATE")

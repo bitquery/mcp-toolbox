@@ -108,6 +108,27 @@ func TestBitqueryRefuseCallerSQLRefusesDatabaseArgumentTableFunctions(t *testing
 	}
 }
 
+// mergeTree*() matches any suffix the caller writes; the refusal (also logged)
+// names the family, never the caller's word.
+func TestBitqueryRefuseCallerSQLNamesDatabaseArgumentFamily(t *testing.T) {
+	cases := map[string]string{
+		"SELECT * FROM mergeTreeXsecret123('system', 't')": "mergeTree*()",
+		"SELECT * FROM MERGE('system', 'clusters')":        "merge()",
+		"SELECT * FROM Loop('system', 'clusters')":         "loop()",
+	}
+	for sql, want := range cases {
+		refusal := BitqueryRefuseCallerSQL(sql)
+		if refusal == nil {
+			t.Errorf("%q: not refused", sql)
+			continue
+		}
+		msg := refusal.Error()
+		if !strings.Contains(msg, "the table function "+want) || strings.Contains(msg, "Xsecret123") {
+			t.Errorf("%q: message %q, want the family name %s", sql, msg, want)
+		}
+	}
+}
+
 // A SHOW statement reads a system table without naming it: SHOW CLUSTER 'name'
 // returned the hosts of system.clusters on a 20.8 server.
 func TestBitqueryRefuseCallerSQLRefusesShowOfSystemTables(t *testing.T) {
