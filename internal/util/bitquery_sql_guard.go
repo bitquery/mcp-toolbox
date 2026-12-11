@@ -256,7 +256,9 @@ func bitqueryRefuse(what string) *AgentError {
 // block comments (unterminated forms run to the end of the text). dollarQuoted
 // is true when the text outside literals, comments and quoted identifiers opens
 // a $tag$ heredoc, which the server may read as an identifier instead; the
-// caller refuses the statement.
+// caller refuses the statement. Every non-ASCII byte outside those forms is
+// written as a space, so Unicode whitespace separates tokens as it does on the
+// server.
 func bitqueryStripSQL(statement string) (stripped string, escapedIdent, dollarQuoted bool) {
 	var b strings.Builder
 	b.Grow(len(statement))
@@ -313,6 +315,14 @@ func bitqueryStripSQL(statement string) (stripped string, escapedIdent, dollarQu
 				i += 2 + end + 2
 			}
 			b.WriteByte(' ')
+		case c >= 0x80:
+			// a byte of a non-ASCII character outside a literal, comment or quoted
+			// identifier reads as a space: the servers skip Unicode whitespace
+			// (U+00A0, U+2003, U+FEFF, … measured 2026-12-11), so url<U+00A0>( is a
+			// call to them and must be one to the checks. A non-ASCII letter there
+			// becomes a word boundary, which errs toward refusing.
+			b.WriteByte(' ')
+			i++
 		default:
 			b.WriteByte(c)
 			i++
