@@ -15,8 +15,9 @@
 // Bitquery-specific: refuse a statement that would make the SERVER reach
 // outside itself — a table function such as url(), remote(), redis(), s3() or
 // file(), or a per-query setting that carries a subquery (additional_table_filters,
-// additional_result_filter). The raw-SQL tools accept any statement a caller
-// writes, and the database users they run as are only `readonly`: readonly=2
+// additional_result_filter). merge() is refused too: it picks tables by a pattern
+// in any database, and our tools do not need it. The raw-SQL tools accept any
+// statement a caller writes, and the database users they run as are only `readonly`: readonly=2
 // still allows a SELECT that fetches an arbitrary address through the server,
 // and allows setting changes in the query. Seen in production (2026-08-09,
 // 2026-10-07, BIT-16095): url() against internal cluster hosts and the cloud
@@ -44,13 +45,15 @@ import (
 // server and must match as a whole name. Longest name first within a family so
 // Go's leftmost-first alternation picks urlCluster over url, remoteSecure over
 // remote, and so on. Benign table functions (numbers, values, generateRandom,
-// dictionary, view, merge, input, format, null, zeros, loop, mergeTreeIndex)
-// are not listed.
+// dictionary, view, input, format, null, zeros, loop, mergeTreeIndex) are not
+// listed.
 var bitqueryForbiddenExact = []string{
 	// HTTP and cross-server reads
 	"urlCluster", "url",
 	"remoteSecure", "remote",
 	"clusterAllReplicas", "cluster",
+	// tables picked by a pattern, in any database. Whole name only: the -Merge aggregate combinators (uniqMerge) stay allowed.
+	"merge",
 	// other databases
 	"mysql", "postgresql", "redis", "mongodb", "sqlite", "odbc", "jdbc",
 	"arrowFlight", "ytsaurus",

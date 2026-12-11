@@ -26,6 +26,11 @@ func TestBitqueryForbiddenTableFunctionRefuses(t *testing.T) {
 		"SELECT * FROM url('http://172.16.121.1:8123/ping','LineAsString','x String')\n":                                                                        "url",
 		"SELECT * FROM redis('172.16.121.1:6379','k','k String')\n":                                                                                             "redis",
 		"SELECT * FROM url('https://x.example/api', 'RawBLOB', 'd String', 'none', headers('Authorization' = 'Bearer t')) SETTINGS max_http_get_redirects = 10": "url",
+		// merge() picks tables by a pattern, in any database
+		"SELECT * FROM merge('system', '^query_log$')":     "merge",
+		"SELECT * FROM MERGE (REGEXP('.*'), '^transfers')": "MERGE",
+		"SELECT * FROM `merge`('db', '^t_')":               "merge",
+		"SELECT count() FROM merge/* c */('db', '^t_')":    "merge",
 		// variants and evasions
 		"select * from URL('http://a')":                                "URL",
 		"SELECT * FROM url ( 'http://a' )":                             "url",
@@ -91,6 +96,10 @@ func TestBitqueryForbiddenTableFunctionAllows(t *testing.T) {
 		// legitimate functions that contain a forbidden name as a prefix / suffix
 		"SELECT domain(url), URLHash(url), cutURLParameter(url, 'x'), URLHierarchy(url) FROM db.t",
 		"SELECT filesystemAvailable(), fileCount FROM db.t",
+		// -Merge aggregate combinators and names that contain "merge"
+		"SELECT uniqMerge(u), sumMerge(s), countMerge(c), argMaxMerge(a) FROM db.t",
+		"SELECT quantilesMerge(0.5, 0.9)(q), finalizeAggregation(mergeState) FROM db.t",
+		"SELECT name FROM system.merges",
 		"SELECT * FROM my_url_table",
 		"SELECT * FROM remote_table_name LIMIT 1",
 		"SELECT * FROM db.cluster_stats",
@@ -100,7 +109,6 @@ func TestBitqueryForbiddenTableFunctionAllows(t *testing.T) {
 		"SELECT dictGetOrNull('marketdata.prices_eth_dict', 'price', tuple('a', 1))",
 		"SELECT * FROM dictionary('marketdata.prices_eth_dict')",
 		"SELECT * FROM generateRandom('x UInt8') LIMIT 1",
-		"SELECT * FROM merge('db', '^t_')",
 		"SELECT * FROM view(SELECT 1)",
 		"SELECT * FROM system.one",
 	}
