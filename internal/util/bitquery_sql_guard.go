@@ -98,6 +98,43 @@ var bitqueryForbiddenSetting = regexp.MustCompile(`(?i)\b(additional_table_filte
 // settings_v2 keeps the SETTINGS inside a longer word, so \b does not fire.
 var bitquerySettingsClause = regexp.MustCompile(`(?i)\bsettings\b`)
 
+// bitquerySystemIdent matches the identifier `system` as a whole word: the
+// system database, or the SYSTEM statement keyword. It is used ONLY on a
+// statement the caller wrote in full (see BitqueryRefuseCallerSQL). On the
+// ClickHouse 20.8 servers every system table is readable without a grant and row
+// policies cover only the logs: measured 2026-12-11, a caller's SELECT read
+// system.clusters (hosts and the inter-server user), replicas, macros, disks,
+// parts paths and stack_trace. Comments are already replaced by a space and
+// identifier quotes dropped, so `system`/**/.`clusters` reads as system .clusters.
+var bitquerySystemIdent = regexp.MustCompile(`(?i)\bsystem\b`)
+
+// bitquerySystemTable matches the `.table` that follows `system`, with
+// ClickHouse whitespace on both sides of the dot.
+var bitquerySystemTable = regexp.MustCompile(`^` + bitqueryWS + `\.` + bitqueryWS + `([A-Za-z_][A-Za-z0-9_]*)`)
+
+// bitqueryAllowedSystemTables are the system tables a caller may read: the schema
+// tables the tools themselves query and their descriptions point to.
+var bitqueryAllowedSystemTables = map[string]bool{
+	"tables":                true,
+	"columns":               true,
+	"data_skipping_indices": true,
+}
+
+// bitqueryDatabaseArgCall matches a table function that takes a database name,
+// which a caller can pass as a string literal ('system'), and literals are
+// stripped before the check. merge() over the caller's own tables is refused
+// with it; none of our tools hands such a call to a caller.
+var bitqueryDatabaseArgCall = regexp.MustCompile(`(?i)\b(mergeTree\w*|merge|loop)` + bitqueryWS + `\(`)
+
+// bitqueryShowStatement matches a statement that starts with SHOW. Most SHOW forms
+// are rewritten by the server into a read of a system table without naming it:
+// measured 2026-12-11 on a 20.8 server, SHOW CLUSTER 'name' returned the hosts,
+// addresses and ports of system.clusters. bitqueryAllowedShow lists the forms a
+// caller may run; the system database named in them is refused separately.
+var bitqueryShowStatement = regexp.MustCompile(`(?i)^` + bitqueryWS + `show\b`)
+
+var bitqueryAllowedShow = regexp.MustCompile(`(?i)^` + bitqueryWS + `show[ \t\n\v\f\r]+((full|temporary|extended)[ \t\n\v\f\r]+)*(tables|databases|columns|create)\b`)
+
 // BitqueryForbiddenTableFunction reports whether statement calls a forbidden
 // table function and returns the name as the caller wrote it (without the
 // parenthesis). It does not catch the setting vector or an escaped identifier;
@@ -146,13 +183,40 @@ func BitqueryRefuseSQL(statement string) *AgentError {
 // engine builds and sends its own statements without going through a raw-SQL
 // hatch. BitqueryRefuseSQL stays the check every statement runs through at the
 // source, caller- and server-built alike, and carries no SETTINGS rule.
+//
+// It also refuses the system database in caller SQL, apart from system.tables,
+// system.columns and system.data_skipping_indices (bitqueryRefuseSystemDatabase).
 func BitqueryRefuseCallerSQL(statement string) *AgentError {
 	if refusal := BitqueryRefuseSQL(statement); refusal != nil {
 		return refusal
 	}
 	stripped, _ := bitqueryStripSQL(statement)
+	if refusal := bitqueryRefuseSystemDatabase(stripped); refusal != nil {
+		return refusal
+	}
 	if bitquerySettingsClause.MatchString(stripped) {
 		return bitqueryRefuse("a SETTINGS clause")
+	}
+	return nil
+}
+
+// bitqueryRefuseSystemDatabase refuses, in stripped caller SQL, every use of the
+// identifier `system` other than `system.<allowed table>` (so SHOW TABLES FROM
+// system, USE system, SYSTEM statements and loop(system, t) are refused too),
+// every table function that takes a database name, and the SHOW forms that read
+// a system table under another name.
+func bitqueryRefuseSystemDatabase(stripped string) *AgentError {
+	for _, loc := range bitquerySystemIdent.FindAllStringIndex(stripped, -1) {
+		m := bitquerySystemTable.FindStringSubmatch(stripped[loc[1]:])
+		if m == nil || !bitqueryAllowedSystemTables[strings.ToLower(m[1])] {
+			return bitqueryRefuse("the system database (except system.tables, system.columns and system.data_skipping_indices)")
+		}
+	}
+	if m := bitqueryDatabaseArgCall.FindStringSubmatch(stripped); m != nil {
+		return BitqueryTableFunctionRefused(m[1])
+	}
+	if bitqueryShowStatement.MatchString(stripped) && !bitqueryAllowedShow.MatchString(stripped) {
+		return bitqueryRefuse("a SHOW statement other than SHOW TABLES, SHOW DATABASES, SHOW COLUMNS and SHOW CREATE")
 	}
 	return nil
 }
