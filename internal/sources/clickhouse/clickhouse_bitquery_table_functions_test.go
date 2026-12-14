@@ -87,7 +87,7 @@ func TestBitqueryRunSQLRefusalNeedsNoPool(t *testing.T) {
 	source := &Source{Config: Config{Name: "clickhouse-trading", Type: SourceType}}
 	ctx, _ := bitqueryTestContextOnly(t)
 	_, err := source.RunSQL(ctx, "SELECT * FROM s3('https://b.s3.amazonaws.com/k')", nil)
-	if err == nil || !strings.Contains(err.Error(), "s3()") {
-		t.Fatalf("expected an s3() refusal, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "s3*()") {
+		t.Fatalf("expected an s3*() refusal, got %v", err)
 	}
 }

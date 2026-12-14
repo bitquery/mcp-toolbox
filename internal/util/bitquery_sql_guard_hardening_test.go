@@ -37,13 +37,14 @@ func TestBitqueryRefuseSQLRefuses(t *testing.T) {
 		// call inside a string literal this check strips
 		"SELECT 1 SETTINGS additional_table_filters = {'db.t': '1 IN (SELECT 1 FROM url(''http://a''))'}": "additional_table_filters",
 		"SELECT 1 SETTINGS additional_result_filter = '1 IN (SELECT 1 FROM remote(''h'', db.t))'":         "additional_result_filter",
-		// the growing lake / object-store families are matched by prefix
-		"SELECT * FROM s3Cluster('c','https://b/k')":               "s3Cluster()",
-		"SELECT * FROM icebergLocalCluster('https://b/p')":         "icebergLocalCluster()",
-		"SELECT * FROM deltaLakeS3Cluster('c','https://b/p')":      "deltaLakeS3Cluster()",
-		"SELECT * FROM azureBlobStorageCluster('c','cont','blob')": "azureBlobStorageCluster()",
-		"SELECT * FROM hive('thrift://h:9083','db','t')":           "hive()",
-		"SELECT * FROM hudiCluster('c','https://b/p')":             "hudiCluster()",
+		// the growing lake / object-store families are matched by prefix and
+		// named by the family, never by the caller's spelling
+		"SELECT * FROM s3Cluster('c','https://b/k')":               "s3*()",
+		"SELECT * FROM icebergLocalCluster('https://b/p')":         "iceberg*()",
+		"SELECT * FROM deltaLakeS3Cluster('c','https://b/p')":      "deltaLake*()",
+		"SELECT * FROM azureBlobStorageCluster('c','cont','blob')": "azureBlobStorage*()",
+		"SELECT * FROM hive('thrift://h:9083','db','t')":           "hive*()",
+		"SELECT * FROM hudiCluster('c','https://b/p')":             "hudi*()",
 	}
 	for sql, want := range cases {
 		refusal := BitqueryRefuseSQL(sql)

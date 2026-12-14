@@ -82,6 +82,30 @@ var bitqueryForbiddenCall = regexp.MustCompile(
 	`(?i)(\b(?:` + strings.Join(bitqueryForbiddenExact, "|") + `)|\b(?:` +
 		strings.Join(bitqueryForbiddenPrefixes, "|") + `)\w*)` + bitqueryWS + `\(`)
 
+// bitqueryForbiddenFamily names a matched forbidden table function in a refusal:
+// an exact name as listed, a prefix family as prefix*. Never the caller's
+// spelling: a prefix name takes any suffix, which can carry a token, and the
+// refusal is logged.
+func bitqueryForbiddenFamily(word string) string {
+	for _, name := range bitqueryForbiddenExact {
+		if strings.EqualFold(word, name) {
+			return name
+		}
+	}
+	lower := strings.ToLower(word)
+	for _, prefix := range bitqueryForbiddenPrefixes {
+		if strings.HasPrefix(lower, strings.ToLower(prefix)) {
+			return prefix + "*"
+		}
+	}
+	return "forbidden" // not reached: bitqueryForbiddenCall matched one of the lists
+}
+
+// bitqueryHasColumnInTableCall matches hasColumnInTable(), whose 4-to-6-argument
+// form takes a remote host (and a user and password) as its first argument, so
+// the server connects where the caller says. Nothing of ours calls it.
+var bitqueryHasColumnInTableCall = regexp.MustCompile(`(?i)\bhasColumnInTable` + bitqueryWS + `\(`)
+
 // bitqueryForbiddenSetting matches a per-query setting whose value is parsed as
 // SQL (and so can carry a forbidden table function inside a string literal this
 // check strips). None of our tools set either.
@@ -140,6 +164,18 @@ var bitqueryCountStar = regexp.MustCompile(`(?i)\bcount` + bitqueryWS + `\(` + b
 // a string literal the check cannot read.
 var bitqueryColumnsMatcher = regexp.MustCompile(`(?i)\bcolumns` + bitqueryWS + `\(`)
 
+// bitqueryServerIdentityCall matches the scalar functions that return what the
+// system.macros and system.clusters refusals withhold: the node's macros, host
+// name, ports and settings.
+var bitqueryServerIdentityCall = regexp.MustCompile(`(?i)\b(getMacro|fqdn|hostName|tcpPort|getServerPort|getSetting|displayName|serverUUID)` + bitqueryWS + `\(`)
+
+// bitqueryReadStatement matches the start of a read: SELECT, WITH, a
+// parenthesised query, SHOW (its forms are checked separately), DESCRIBE, DESC,
+// EXISTS or EXPLAIN. Every other statement is refused in caller SQL: measured
+// 2026-12-14, the shared mcp user on a 20.8 server may run KILL QUERY, which
+// reads system.processes without naming it and stops other payers' queries.
+var bitqueryReadStatement = regexp.MustCompile(`(?i)^` + bitqueryWS + `(\(|(select|with|show|describe|desc|exists|explain)\b)`)
+
 // bitqueryDatabaseArgCall matches a table function that takes a database name,
 // which a caller can pass as a string literal ('system'), and literals are
 // stripped before the check. merge() over the caller's own tables is refused
@@ -162,7 +198,7 @@ var bitqueryAllowedShow = regexp.MustCompile(`(?i)^` + bitqueryWS + `show[ \t\n\
 // parenthesis). It does not catch the setting vector or an escaped identifier;
 // BitqueryRefuseSQL is the full check the sources call.
 func BitqueryForbiddenTableFunction(statement string) (string, bool) {
-	stripped, _, _ := bitqueryStripSQL(statement)
+	stripped, _, _, _ := bitqueryStripSQL(statement)
 	m := bitqueryForbiddenCall.FindStringSubmatch(stripped)
 	if m == nil {
 		return "", false
@@ -171,12 +207,13 @@ func BitqueryForbiddenTableFunction(statement string) (string, bool) {
 }
 
 // BitqueryRefuseSQL returns an agent error when statement reaches outside the
-// server — a forbidden table function, a backslash-escaped quoted identifier
-// (which could hide a forbidden name), a dollar-quoted token (which hides what
-// follows it from the check), or a setting that carries a subquery — and nil
-// otherwise. The sources call it before they send anything.
+// server — a forbidden table function or hasColumnInTable(), a
+// backslash-escaped quoted identifier (which could hide a forbidden name), a
+// dollar-quoted token or a nested block comment (which hide what follows from
+// the check), or a setting that carries a subquery — and nil otherwise. The
+// sources call it before they send anything.
 func BitqueryRefuseSQL(statement string) *AgentError {
-	stripped, escapedIdent, dollarQuoted := bitqueryStripSQL(statement)
+	stripped, escapedIdent, dollarQuoted, nestedComment := bitqueryStripSQL(statement)
 	if escapedIdent {
 		// A quoted identifier that holds a backslash escape is refused whatever
 		// follows: a textual check cannot safely reproduce ClickHouse's decoding,
@@ -192,8 +229,19 @@ func BitqueryRefuseSQL(statement string) *AgentError {
 		// SETTINGS refusal — so the statement is refused. Nothing of ours writes one.
 		return bitqueryRefuse("a dollar-quoted string ($...$)")
 	}
+	if nestedComment {
+		// The 26.8 and Hyperliquid servers nest block comments and the 20.8
+		// servers do not (measured 2026-12-14), so no one reading of
+		// /* /* */ ... */ fits both: on a nesting server a quote after the inner
+		// */ made the check read live code as a string literal. Nothing of ours
+		// writes a block comment.
+		return bitqueryRefuse("a nested block comment (/* inside /* */)")
+	}
 	if m := bitqueryForbiddenCall.FindStringSubmatch(stripped); m != nil {
-		return BitqueryTableFunctionRefused(m[1])
+		return BitqueryTableFunctionRefused(bitqueryForbiddenFamily(m[1]))
+	}
+	if bitqueryHasColumnInTableCall.MatchString(stripped) {
+		return bitqueryRefuse("the function hasColumnInTable()")
 	}
 	if m := bitqueryForbiddenSetting.FindStringSubmatch(stripped); m != nil {
 		return bitqueryRefuse("the setting " + m[1])
@@ -218,12 +266,13 @@ func BitqueryRefuseSQL(statement string) *AgentError {
 //
 // It also refuses the system database in caller SQL, apart from system.tables,
 // system.columns and system.data_skipping_indices (bitqueryRefuseSystemDatabase),
-// and a table's definition (bitqueryRefuseTableDefinition).
+// and a table's definition (bitqueryRefuseTableDefinition), the functions that
+// return the node's identity, and every statement that is not a read.
 func BitqueryRefuseCallerSQL(statement string) *AgentError {
 	if refusal := BitqueryRefuseSQL(statement); refusal != nil {
 		return refusal
 	}
-	stripped, _, _ := bitqueryStripSQL(statement)
+	stripped, _, _, _ := bitqueryStripSQL(statement)
 	if refusal := bitqueryRefuseSystemDatabase(stripped); refusal != nil {
 		return refusal
 	}
@@ -232,6 +281,12 @@ func BitqueryRefuseCallerSQL(statement string) *AgentError {
 	}
 	if bitquerySettingsClause.MatchString(stripped) {
 		return bitqueryRefuse("a SETTINGS clause")
+	}
+	if bitqueryServerIdentityCall.MatchString(stripped) {
+		return bitqueryRefuse("a server identity function (getMacro, fqdn, hostName, tcpPort, getServerPort, getSetting, displayName, serverUUID)")
+	}
+	if !bitqueryReadStatement.MatchString(stripped) {
+		return bitqueryRefuse("a statement other than SELECT, WITH, SHOW, DESCRIBE, EXISTS and EXPLAIN")
 	}
 	return nil
 }
@@ -314,8 +369,10 @@ func bitqueryRefuse(what string) *AgentError {
 // a $tag$ heredoc, which the server may read as an identifier instead; the
 // caller refuses the statement. Every non-ASCII byte outside those forms is
 // written as a space, so Unicode whitespace separates tokens as it does on the
-// server.
-func bitqueryStripSQL(statement string) (stripped string, escapedIdent, dollarQuoted bool) {
+// server. nestedComment is true when a block comment holds a /* before its
+// first */ (an opener that overlaps that */, as in /*/, counts): a nesting
+// server ends such a comment elsewhere, so the caller refuses the statement.
+func bitqueryStripSQL(statement string) (stripped string, escapedIdent, dollarQuoted, nestedComment bool) {
 	var b strings.Builder
 	b.Grow(len(statement))
 	s := statement
@@ -363,8 +420,16 @@ func bitqueryStripSQL(statement string) (stripped string, escapedIdent, dollarQu
 			}
 			b.WriteByte(' ')
 		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			// block comment
+			// block comment, to its first */; the text and the * of that */ must
+			// hold no /*, which a nesting server reads as an inner opener
 			end := strings.Index(s[i+2:], "*/")
+			body := s[i+2:]
+			if end >= 0 {
+				body = s[i+2 : i+2+end+1]
+			}
+			if strings.Contains(body, "/*") {
+				nestedComment = true
+			}
 			if end < 0 {
 				i = len(s)
 			} else {
@@ -384,7 +449,7 @@ func bitqueryStripSQL(statement string) (stripped string, escapedIdent, dollarQu
 			i++
 		}
 	}
-	return b.String(), escapedIdent, dollarQuoted
+	return b.String(), escapedIdent, dollarQuoted, nestedComment
 }
 
 // bitquerySkipQuoted returns the index just past the quoted token that starts
