@@ -109,6 +109,21 @@ func (t Tool) Invoke(ctx context.Context, s sources.Source, params parameters.Pa
 	if !ok {
 		return nil, util.NewAgentError(fmt.Sprintf("unable to cast sql parameter %s", paramsMap["sql"]), nil)
 	}
+	// Bitquery: the sql parameter is the caller's whole statement, as the body of
+	// a raw-SQL http hatch is, so it gets the same caller check before it reaches
+	// the source: the system database apart from system.tables, system.columns,
+	// system.data_skipping_indices and system.one, a table's definition (SHOW
+	// CREATE included), a SETTINGS clause, and every statement that is not a
+	// read. The source still runs util.BitqueryRefuseSQL on what it is handed.
+	// Until BIT-16683 only the ClickHouse grants of the source's user stopped
+	// these here. The log line names the construct only, never the statement.
+	if refusal := util.BitqueryRefuseCallerSQL(sql); refusal != nil {
+		if logger, lerr := util.LoggerFromContext(ctx); lerr == nil {
+			logger.WarnContext(ctx, "refused a caller statement that reaches outside the server or sets query settings",
+				"tool", t.Cfg.Name, "reason", refusal.Error())
+		}
+		return nil, refusal
+	}
 	resp, err := source.RunSQL(ctx, sql, nil)
 	if err != nil {
 		return nil, util.ProcessGeneralError(err)

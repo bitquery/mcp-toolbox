@@ -114,9 +114,8 @@ var bitqueryClientHeaderCall = regexp.MustCompile(`(?i)\bgetClientHTTPHeader` + 
 
 // bitqueryServerIdentityCall matches the scalar functions, aliases included,
 // that return what the system.macros and system.clusters refusals withhold: the
-// node's macros, host name, ports, shard and settings. Refused at every source
-// (execute_sql's statement meets only BitqueryRefuseSQL); nothing of ours calls
-// them.
+// node's macros, host name, ports, shard and settings. Refused at every source,
+// so in server-built statements too; nothing of ours calls them.
 var bitqueryServerIdentityCall = regexp.MustCompile(`(?i)\b(getMacro|fqdn|fullHostName|hostName|tcpPort|getServerPort|getSetting|getServerSetting|getMergeTreeSetting|shardNum|shardCount|displayName|serverUUID)` + bitqueryWS + `\(`)
 
 // bitqueryServerPathColumn matches the columns of system.tables (and
@@ -156,11 +155,14 @@ var bitquerySystemTable = regexp.MustCompile(`^` + bitqueryWS + `\.` + bitqueryW
 // bitqueryAllowedSystemTables are the system tables a caller may read: the schema
 // tables the tools themselves query and their descriptions point to. Of
 // system.tables only the schema columns: the definition columns are refused by
-// bitqueryRefuseTableDefinition.
+// bitqueryRefuseTableDefinition. system.one is the constant one-row table: it
+// holds no server data, and the execute_sql callers that read only trading data
+// name it (mcp-server _docs/execute-sql-routing.md, accounts A and B).
 var bitqueryAllowedSystemTables = map[string]bool{
 	"tables":                true,
 	"columns":               true,
 	"data_skipping_indices": true,
+	"one":                   true,
 }
 
 // bitqueryTableDefinitionColumn matches the columns of system.tables that hold a
@@ -276,7 +278,9 @@ func BitqueryRefuseSQL(statement string) *AgentError {
 // BitqueryRefuseCallerSQL is BitqueryRefuseSQL plus a refusal of any SETTINGS
 // clause, for a statement whose whole text the CALLER wrote — the raw-SQL hatch
 // tools, whose request body is substituted entirely from the caller's SQL
-// parameter. Those sources run as a readonly=2 ClickHouse user, under which a
+// parameter, and clickhouse-execute-sql, whose sql parameter is sent as it is
+// (there the source's readonly=1 user refuses SETTINGS too; the check does not
+// rely on it). The http sources run as a readonly=2 ClickHouse user, under which a
 // SETTINGS clause in the statement can raise, or with `= 0` REMOVE, the limits
 // the server relies on (max_execution_time, max_result_rows, max_memory_usage,
 // max_threads, …). Because `= 0` means "no limit", capping or allowlisting
@@ -289,7 +293,8 @@ func BitqueryRefuseSQL(statement string) *AgentError {
 // source, caller- and server-built alike, and carries no SETTINGS rule.
 //
 // It also refuses the system database in caller SQL, apart from system.tables,
-// system.columns and system.data_skipping_indices (bitqueryRefuseSystemDatabase),
+// system.columns, system.data_skipping_indices and system.one
+// (bitqueryRefuseSystemDatabase),
 // a table's definition (bitqueryRefuseTableDefinition), and every statement
 // that is not a read.
 func BitqueryRefuseCallerSQL(statement string) *AgentError {
@@ -321,7 +326,7 @@ func bitqueryRefuseSystemDatabase(stripped string) *AgentError {
 	for _, loc := range bitquerySystemIdent.FindAllStringIndex(stripped, -1) {
 		m := bitquerySystemTable.FindStringSubmatch(stripped[loc[1]:])
 		if m == nil || !bitqueryAllowedSystemTables[strings.ToLower(m[1])] {
-			return bitqueryRefuse("the system database (except system.tables, system.columns and system.data_skipping_indices)")
+			return bitqueryRefuse("the system database (except system.tables, system.columns, system.data_skipping_indices and system.one)")
 		}
 	}
 	if m := bitqueryDatabaseArgCall.FindStringSubmatch(stripped); m != nil {

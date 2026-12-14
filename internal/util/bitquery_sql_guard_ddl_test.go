@@ -137,6 +137,9 @@ func TestBitqueryRefuseCallerSQLAllowsSchemaColumnsOfSystemTables(t *testing.T) 
 		"SELECT * FROM eth_api.transfers_sender LIMIT 1",
 		"SELECT * FROM system.columns WHERE table = 'transfers'",
 		"SELECT * FROM system.data_skipping_indices",
+		// the constant one-row table, which execute_sql callers name (BIT-16683)
+		"SELECT * FROM system.one",
+		"SELECT dummy FROM `system`.`one`",
 		"SELECT a * b FROM t",
 		// the words in literals, comments and longer identifiers
 		"SELECT name FROM system.tables WHERE comment = '*'",
