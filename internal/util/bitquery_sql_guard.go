@@ -106,6 +106,23 @@ func bitqueryForbiddenFamily(word string) string {
 // the server connects where the caller says. Nothing of ours calls it.
 var bitqueryHasColumnInTableCall = regexp.MustCompile(`(?i)\bhasColumnInTable` + bitqueryWS + `\(`)
 
+// bitqueryClientHeaderCall matches getClientHTTPHeader(), which returns the
+// headers of the request that carries the statement, the source's credentials
+// included. A server setting keeps it off today (measured 2026-12-14 on eth and
+// trading); nothing of ours calls it.
+var bitqueryClientHeaderCall = regexp.MustCompile(`(?i)\bgetClientHTTPHeader` + bitqueryWS + `\(`)
+
+// bitqueryServerIdentityCall matches the scalar functions, aliases included,
+// that return what the system.macros and system.clusters refusals withhold: the
+// node's macros, host name, ports, shard and settings. Refused at every source
+// (execute_sql's statement meets only BitqueryRefuseSQL); nothing of ours calls
+// them.
+var bitqueryServerIdentityCall = regexp.MustCompile(`(?i)\b(getMacro|fqdn|fullHostName|hostName|tcpPort|getServerPort|getSetting|getServerSetting|getMergeTreeSetting|shardNum|shardCount|displayName|serverUUID)` + bitqueryWS + `\(`)
+
+// bitqueryServerPathColumn matches the columns of system.tables (and
+// system.databases) that hold the server's file paths. Nothing of ours reads them.
+var bitqueryServerPathColumn = regexp.MustCompile(`(?i)\b(data_paths|metadata_path)\b`)
+
 // bitqueryForbiddenSetting matches a per-query setting whose value is parsed as
 // SQL (and so can carry a forbidden table function inside a string literal this
 // check strips). None of our tools set either.
@@ -150,12 +167,13 @@ var bitqueryAllowedSystemTables = map[string]bool{
 // table's definition. A definition can carry credentials: measured 2026-12-14 on
 // the 20.8 servers, the DDL of four MySQL-engine tables held a MySQL login and
 // password unmasked. Comments are gone and identifier quotes dropped in the
-// stripped text, so `engine_full` reads as engine_full.
-var bitqueryTableDefinitionColumn = regexp.MustCompile(`(?i)\b(create_table_query|engine_full|as_select)\b`)
+// stripped text, so `engine_full` reads as engine_full. view_definition is
+// as_select under its information_schema.views name on the newer servers.
+var bitqueryTableDefinitionColumn = regexp.MustCompile(`(?i)\b(create_table_query|engine_full|as_select|view_definition)\b`)
 
-// bitquerySystemTablesRead matches a read of system.tables, with ClickHouse
-// whitespace around the dot.
-var bitquerySystemTablesRead = regexp.MustCompile(`(?i)\bsystem` + bitqueryWS + `\.` + bitqueryWS + `tables\b`)
+// bitquerySystemTablesRead matches a read of system.tables or
+// information_schema.views, with ClickHouse whitespace around the dot.
+var bitquerySystemTablesRead = regexp.MustCompile(`(?i)\b(system` + bitqueryWS + `\.` + bitqueryWS + `tables|information_schema` + bitqueryWS + `\.` + bitqueryWS + `views)\b`)
 
 // bitqueryCountStar matches count(*), which counts rows and lists no column.
 var bitqueryCountStar = regexp.MustCompile(`(?i)\bcount` + bitqueryWS + `\(` + bitqueryWS + `\*` + bitqueryWS + `\)`)
@@ -163,11 +181,6 @@ var bitqueryCountStar = regexp.MustCompile(`(?i)\bcount` + bitqueryWS + `\(` + b
 // bitqueryColumnsMatcher matches a COLUMNS('regex') matcher, whose regex sits in
 // a string literal the check cannot read.
 var bitqueryColumnsMatcher = regexp.MustCompile(`(?i)\bcolumns` + bitqueryWS + `\(`)
-
-// bitqueryServerIdentityCall matches the scalar functions that return what the
-// system.macros and system.clusters refusals withhold: the node's macros, host
-// name, ports and settings.
-var bitqueryServerIdentityCall = regexp.MustCompile(`(?i)\b(getMacro|fqdn|hostName|tcpPort|getServerPort|getSetting|displayName|serverUUID)` + bitqueryWS + `\(`)
 
 // bitqueryReadStatement matches the start of a read: SELECT, WITH, a
 // parenthesised query, SHOW (its forms are checked separately), DESCRIBE, DESC,
@@ -210,8 +223,10 @@ func BitqueryForbiddenTableFunction(statement string) (string, bool) {
 // server — a forbidden table function or hasColumnInTable(), a
 // backslash-escaped quoted identifier (which could hide a forbidden name), a
 // dollar-quoted token or a nested block comment (which hide what follows from
-// the check), or a setting that carries a subquery — and nil otherwise. The
-// sources call it before they send anything.
+// the check), or a setting that carries a subquery — or reads what the server
+// is, not its data (getClientHTTPHeader(), the node identity functions, the
+// server's file paths), and nil otherwise. The sources call it before they
+// send anything.
 func BitqueryRefuseSQL(statement string) *AgentError {
 	stripped, escapedIdent, dollarQuoted, nestedComment := bitqueryStripSQL(statement)
 	if escapedIdent {
@@ -243,6 +258,15 @@ func BitqueryRefuseSQL(statement string) *AgentError {
 	if bitqueryHasColumnInTableCall.MatchString(stripped) {
 		return bitqueryRefuse("the function hasColumnInTable()")
 	}
+	if bitqueryClientHeaderCall.MatchString(stripped) {
+		return bitqueryRefuse("the function getClientHTTPHeader()")
+	}
+	if bitqueryServerIdentityCall.MatchString(stripped) {
+		return bitqueryRefuse("a server identity function (getMacro, fqdn, hostName, getSetting and the like)")
+	}
+	if bitqueryServerPathColumn.MatchString(stripped) {
+		return bitqueryRefuse("the server file paths (data_paths, metadata_path)")
+	}
 	if m := bitqueryForbiddenSetting.FindStringSubmatch(stripped); m != nil {
 		return bitqueryRefuse("the setting " + m[1])
 	}
@@ -266,8 +290,8 @@ func BitqueryRefuseSQL(statement string) *AgentError {
 //
 // It also refuses the system database in caller SQL, apart from system.tables,
 // system.columns and system.data_skipping_indices (bitqueryRefuseSystemDatabase),
-// and a table's definition (bitqueryRefuseTableDefinition), the functions that
-// return the node's identity, and every statement that is not a read.
+// a table's definition (bitqueryRefuseTableDefinition), and every statement
+// that is not a read.
 func BitqueryRefuseCallerSQL(statement string) *AgentError {
 	if refusal := BitqueryRefuseSQL(statement); refusal != nil {
 		return refusal
@@ -281,9 +305,6 @@ func BitqueryRefuseCallerSQL(statement string) *AgentError {
 	}
 	if bitquerySettingsClause.MatchString(stripped) {
 		return bitqueryRefuse("a SETTINGS clause")
-	}
-	if bitqueryServerIdentityCall.MatchString(stripped) {
-		return bitqueryRefuse("a server identity function (getMacro, fqdn, hostName, tcpPort, getServerPort, getSetting, displayName, serverUUID)")
 	}
 	if !bitqueryReadStatement.MatchString(stripped) {
 		return bitqueryRefuse("a statement other than SELECT, WITH, SHOW, DESCRIBE, EXISTS and EXPLAIN")
@@ -322,21 +343,21 @@ func bitqueryRefuseSystemDatabase(stripped string) *AgentError {
 }
 
 // bitqueryRefuseTableDefinition refuses, in stripped caller SQL, the definition
-// columns of system.tables wherever they appear, and in a statement that reads
-// system.tables every way of selecting all its columns: *, t.*, tuple(*) and a
-// COLUMNS() matcher. count(*) is not a column list and stays allowed; any other
-// * in such a statement, a product included, is refused, as the check does not
-// tell a product from a column list. Selecting the table alias itself as a tuple
+// columns of system.tables and information_schema.views wherever they appear,
+// and in a statement that reads either every way of selecting all its columns:
+// *, t.*, tuple(*) and a COLUMNS() matcher. count(*) is not a column list and
+// stays allowed; any other * in such a statement, a product included, is
+// refused, as the check does not tell a product from a column list. Selecting the table alias itself as a tuple
 // is not a third way: measured 2026-12-14, SELECT t FROM system.tables AS t is
 // an unknown identifier on the 20.8, 26.8 and Hyperliquid servers.
 func bitqueryRefuseTableDefinition(stripped string) *AgentError {
 	if bitqueryTableDefinitionColumn.MatchString(stripped) {
-		return bitqueryRefuse("a table definition (create_table_query, engine_full, as_select)")
+		return bitqueryRefuse("a table definition (create_table_query, engine_full, as_select, view_definition)")
 	}
 	if bitquerySystemTablesRead.MatchString(stripped) {
 		rest := bitqueryCountStar.ReplaceAllString(stripped, "count()")
 		if strings.IndexByte(rest, '*') >= 0 || bitqueryColumnsMatcher.MatchString(rest) {
-			return bitqueryRefuse("* or COLUMNS() in a statement that reads system.tables (name the columns instead)")
+			return bitqueryRefuse("* or COLUMNS() in a statement that reads system.tables or information_schema.views (name the columns instead)")
 		}
 	}
 	return nil
