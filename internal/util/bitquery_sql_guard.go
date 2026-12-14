@@ -383,11 +383,12 @@ func bitqueryRefuse(what string) *AgentError {
 }
 
 // bitqueryStripSQL returns statement with every string literal replaced by a
-// space, comments removed, and quoted identifiers reduced to their name (so
-// `url`(...) and "url"(...) read as url(...), while 'url(' in a literal does
-// not). escapedIdent is true when a closed quoted identifier held a backslash:
-// ClickHouse decodes `\x75rl` to url, which a textual check cannot safely
-// reproduce, so the caller refuses the whole statement. It handles ClickHouse's
+// space, comments removed, and quoted identifiers reduced to their name between
+// two spaces (so `url`(...), "url"(...) and FROM`url`(...) read as url(...),
+// while 'url(' in a literal does not). escapedIdent is true when a closed
+// quoted identifier held a backslash: ClickHouse decodes `\x75rl` to url,
+// which a textual check cannot safely reproduce, so the caller refuses the
+// whole statement. It handles ClickHouse's
 // lexical forms: '...' with \' and ” escapes, "..." and `...` identifiers with
 // the same escapes, $tag$...$tag$ heredocs, -- and # line comments, and /* */
 // block comments (unterminated forms run to the end of the text). dollarQuoted
@@ -419,7 +420,12 @@ func bitqueryStripSQL(statement string) (stripped string, escapedIdent, dollarQu
 					escapedIdent = true
 					b.WriteByte(' ')
 				} else {
+					// A quoted identifier is a token of its own on the server, so
+					// FROM`url`( reads as FROM url(. Keep a space on both sides,
+					// or the \b rules miss a name glued to a word.
+					b.WriteByte(' ')
 					b.WriteString(name)
+					b.WriteByte(' ')
 				}
 			} else {
 				// unterminated: ClickHouse rejects the statement; drop the rest
