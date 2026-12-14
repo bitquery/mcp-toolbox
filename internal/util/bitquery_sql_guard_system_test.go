@@ -164,7 +164,6 @@ func TestBitqueryRefuseCallerSQLAllowsSchemaShow(t *testing.T) {
 		"SHOW TABLES FROM eth_api",
 		"show tables from eth_api like '%transfers%'",
 		"SHOW DATABASES",
-		"SHOW CREATE TABLE eth_api.transfers_sender",
 		"SHOW FULL TABLES FROM eth_api",
 		"SHOW COLUMNS FROM transfers_sender",
 		"SELECT show_id, shows FROM t",

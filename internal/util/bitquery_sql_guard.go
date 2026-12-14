@@ -113,12 +113,32 @@ var bitquerySystemIdent = regexp.MustCompile(`(?i)\bsystem\b`)
 var bitquerySystemTable = regexp.MustCompile(`^` + bitqueryWS + `\.` + bitqueryWS + `([A-Za-z_][A-Za-z0-9_]*)`)
 
 // bitqueryAllowedSystemTables are the system tables a caller may read: the schema
-// tables the tools themselves query and their descriptions point to.
+// tables the tools themselves query and their descriptions point to. Of
+// system.tables only the schema columns: the definition columns are refused by
+// bitqueryRefuseTableDefinition.
 var bitqueryAllowedSystemTables = map[string]bool{
 	"tables":                true,
 	"columns":               true,
 	"data_skipping_indices": true,
 }
+
+// bitqueryTableDefinitionColumn matches the columns of system.tables that hold a
+// table's definition. A definition can carry credentials: measured 2026-12-14 on
+// the 20.8 servers, the DDL of four MySQL-engine tables held a MySQL login and
+// password unmasked. Comments are gone and identifier quotes dropped in the
+// stripped text, so `engine_full` reads as engine_full.
+var bitqueryTableDefinitionColumn = regexp.MustCompile(`(?i)\b(create_table_query|engine_full|as_select)\b`)
+
+// bitquerySystemTablesRead matches a read of system.tables, with ClickHouse
+// whitespace around the dot.
+var bitquerySystemTablesRead = regexp.MustCompile(`(?i)\bsystem` + bitqueryWS + `\.` + bitqueryWS + `tables\b`)
+
+// bitqueryCountStar matches count(*), which counts rows and lists no column.
+var bitqueryCountStar = regexp.MustCompile(`(?i)\bcount` + bitqueryWS + `\(` + bitqueryWS + `\*` + bitqueryWS + `\)`)
+
+// bitqueryColumnsMatcher matches a COLUMNS('regex') matcher, whose regex sits in
+// a string literal the check cannot read.
+var bitqueryColumnsMatcher = regexp.MustCompile(`(?i)\bcolumns` + bitqueryWS + `\(`)
 
 // bitqueryDatabaseArgCall matches a table function that takes a database name,
 // which a caller can pass as a string literal ('system'), and literals are
@@ -131,9 +151,11 @@ var bitqueryDatabaseArgCall = regexp.MustCompile(`(?i)\b(mergeTree\w*|merge|loop
 // measured 2026-12-11 on a 20.8 server, SHOW CLUSTER 'name' returned the hosts,
 // addresses and ports of system.clusters. bitqueryAllowedShow lists the forms a
 // caller may run; the system database named in them is refused separately.
+// SHOW CREATE is not among them: it returns a table's definition, which can
+// carry credentials (see bitqueryTableDefinitionColumn).
 var bitqueryShowStatement = regexp.MustCompile(`(?i)^` + bitqueryWS + `show\b`)
 
-var bitqueryAllowedShow = regexp.MustCompile(`(?i)^` + bitqueryWS + `show[ \t\n\v\f\r]+((full|temporary|extended)[ \t\n\v\f\r]+)*(tables|databases|columns|create)\b`)
+var bitqueryAllowedShow = regexp.MustCompile(`(?i)^` + bitqueryWS + `show[ \t\n\v\f\r]+((full|temporary|extended)[ \t\n\v\f\r]+)*(tables|databases|columns)\b`)
 
 // BitqueryForbiddenTableFunction reports whether statement calls a forbidden
 // table function and returns the name as the caller wrote it (without the
@@ -195,13 +217,17 @@ func BitqueryRefuseSQL(statement string) *AgentError {
 // source, caller- and server-built alike, and carries no SETTINGS rule.
 //
 // It also refuses the system database in caller SQL, apart from system.tables,
-// system.columns and system.data_skipping_indices (bitqueryRefuseSystemDatabase).
+// system.columns and system.data_skipping_indices (bitqueryRefuseSystemDatabase),
+// and a table's definition (bitqueryRefuseTableDefinition).
 func BitqueryRefuseCallerSQL(statement string) *AgentError {
 	if refusal := BitqueryRefuseSQL(statement); refusal != nil {
 		return refusal
 	}
 	stripped, _, _ := bitqueryStripSQL(statement)
 	if refusal := bitqueryRefuseSystemDatabase(stripped); refusal != nil {
+		return refusal
+	}
+	if refusal := bitqueryRefuseTableDefinition(stripped); refusal != nil {
 		return refusal
 	}
 	if bitquerySettingsClause.MatchString(stripped) {
@@ -235,7 +261,28 @@ func bitqueryRefuseSystemDatabase(stripped string) *AgentError {
 		return BitqueryTableFunctionRefused(name)
 	}
 	if bitqueryShowStatement.MatchString(stripped) && !bitqueryAllowedShow.MatchString(stripped) {
-		return bitqueryRefuse("a SHOW statement other than SHOW TABLES, SHOW DATABASES, SHOW COLUMNS and SHOW CREATE")
+		return bitqueryRefuse("a SHOW statement other than SHOW TABLES, SHOW DATABASES and SHOW COLUMNS")
+	}
+	return nil
+}
+
+// bitqueryRefuseTableDefinition refuses, in stripped caller SQL, the definition
+// columns of system.tables wherever they appear, and in a statement that reads
+// system.tables every way of selecting all its columns: *, t.*, tuple(*) and a
+// COLUMNS() matcher. count(*) is not a column list and stays allowed; any other
+// * in such a statement, a product included, is refused, as the check does not
+// tell a product from a column list. Selecting the table alias itself as a tuple
+// is not a third way: measured 2026-12-14, SELECT t FROM system.tables AS t is
+// an unknown identifier on the 20.8, 26.8 and Hyperliquid servers.
+func bitqueryRefuseTableDefinition(stripped string) *AgentError {
+	if bitqueryTableDefinitionColumn.MatchString(stripped) {
+		return bitqueryRefuse("a table definition (create_table_query, engine_full, as_select)")
+	}
+	if bitquerySystemTablesRead.MatchString(stripped) {
+		rest := bitqueryCountStar.ReplaceAllString(stripped, "count()")
+		if strings.IndexByte(rest, '*') >= 0 || bitqueryColumnsMatcher.MatchString(rest) {
+			return bitqueryRefuse("* or COLUMNS() in a statement that reads system.tables (name the columns instead)")
+		}
 	}
 	return nil
 }
