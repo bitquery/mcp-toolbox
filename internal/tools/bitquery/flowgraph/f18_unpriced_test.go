@@ -24,8 +24,8 @@ import (
 // NULL, so Usd_Total collapsed to 0) the old text printed a misleading
 // "$0.00 (in $, out $)": a $0.00 that reads as a measured zero, and a bare "$"
 // after "in" and "out" (acceptance finding F18). The fix prints "unpriced"
-// there. Every case with a priced side — and the empty window — must render the
-// segment byte-for-byte as before.
+// there. A side with no transfer reads "none" since BIT-16383 (it was a bare "$";
+// TestMarkdownSidesBIT16383 covers the per-side cases).
 func TestMarkdownTotalFlowUnpricedF18(t *testing.T) {
 	f := func(v float64) *float64 { return &v }
 	render := func(tot totalsOut) string {
@@ -49,9 +49,9 @@ func TestMarkdownTotalFlowUnpricedF18(t *testing.T) {
 			contains: []string{"Total flow $1234.56 (in $1000.00, out $234.56); "},
 		},
 		{
-			name:     "one side priced (out only) — unchanged, bare $ for in kept",
+			name:     "one side priced (out only), in had no transfer",
 			tot:      totalsOut{UsdIn: nil, UsdOut: f(234.56), UsdTotal: 234.56, TransfersIn: 0, TransfersOut: 1},
-			contains: []string{"Total flow $234.56 (in $, out $234.56); "},
+			contains: []string{"Total flow $234.56 (in none, out $234.56); "},
 		},
 		{
 			name:     "whole flow unpriced with transfers — F18 fix",
@@ -60,9 +60,9 @@ func TestMarkdownTotalFlowUnpricedF18(t *testing.T) {
 			absent:   []string{"Total flow $", "(in $, out $)"},
 		},
 		{
-			name:     "empty window (no transfers) — unchanged",
+			name:     "empty window (no transfers)",
 			tot:      totalsOut{UsdIn: nil, UsdOut: nil, UsdTotal: 0, TransfersIn: 0, TransfersOut: 0},
-			contains: []string{"Total flow $0.00 (in $, out $); "},
+			contains: []string{"Total flow $0.00 (in none, out none); "},
 		},
 	}
 

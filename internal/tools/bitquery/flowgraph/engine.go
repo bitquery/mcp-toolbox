@@ -314,6 +314,8 @@ func (t Tool) partialResult(req request, ex *chainexec.Exec, start time.Time) an
 		tr := typeResult{
 			Chain:              req.chain,
 			GroupBy:            "label_type",
+			direction:          req.direction,
+			summaryOnly:        true,
 			Window:             window,
 			AddressesRequested: req.requested,
 			AddressesUsed:      len(req.addrs),
@@ -333,6 +335,8 @@ func (t Tool) partialResult(req request, ex *chainexec.Exec, start time.Time) an
 	res := result{
 		Chain:              req.chain,
 		GroupBy:            "address",
+		direction:          req.direction,
+		summaryOnly:        true,
 		Window:             window,
 		AddressesRequested: req.requested,
 		AddressesUsed:      len(req.addrs),

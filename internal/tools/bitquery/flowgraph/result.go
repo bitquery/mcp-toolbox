@@ -187,14 +187,22 @@ type result struct {
 	Hint     string            `json:"hint,omitempty"`
 	Cost     chainexec.CostOut `json:"cost"`
 	TimingMS int64             `json:"timing_ms"`
+	// direction is the call's direction (in, out, both; "" reads as both). Not in
+	// the JSON answer: markdown uses it to tell a side the call did not ask for
+	// from a side that had no transfer (BIT-16383).
+	direction string
+	// summaryOnly marks the budget-stop answer (partialResult): no flow was totalled,
+	// so markdown says "not measured" rather than printing zeros.
+	summaryOnly bool
 }
 
 // shapeAddress turns one statement's document into the result: the returned
 // rows, and the below_cutoff remainder from its WITH TOTALS row.
 func shapeAddress(req request, doc map[string]any) result {
 	res := result{
-		Chain:   req.chain,
-		GroupBy: "address",
+		Chain:     req.chain,
+		GroupBy:   "address",
+		direction: req.direction,
 		Window: windowOut{
 			AfterTime:  sqlTimePlain(req.wStart),
 			BeforeTime: sqlTimePlain(req.wEnd),
@@ -283,14 +291,18 @@ func (r result) markdown() string {
 	b.WriteString(". ")
 	// Whole flow unpriced: no priced USD on either side (both Usd_In and Usd_Out
 	// are NULL, so Usd_Total collapsed to 0) — print "unpriced" rather than a
-	// misleading "$0.00" total and a bare "$" after in/out (F18). Any priced side
-	// keeps the dollar line byte-for-byte; an empty window (no transfers) is left
-	// unchanged too.
-	if r.Totals.UsdIn == nil && r.Totals.UsdOut == nil && r.Totals.UsdTotal == 0 &&
-		r.Totals.TransfersIn+r.Totals.TransfersOut > 0 {
+	// misleading "$0.00" total (F18). Otherwise each side says what it is (sideUsd):
+	// a bare "$" after in or out read as a lost number (BIT-16383).
+	switch {
+	case r.summaryOnly:
+		b.WriteString("Total flow: not measured; ")
+	case r.Totals.UsdIn == nil && r.Totals.UsdOut == nil && r.Totals.UsdTotal == 0 &&
+		r.Totals.TransfersIn+r.Totals.TransfersOut > 0:
 		b.WriteString("Total flow: unpriced; ")
-	} else {
-		fmt.Fprintf(&b, "Total flow $%s (in $%s, out $%s); ", usd(r.Totals.UsdTotal), usdP(r.Totals.UsdIn), usdP(r.Totals.UsdOut))
+	default:
+		fmt.Fprintf(&b, "Total flow $%s (in %s, out %s); ", usd(r.Totals.UsdTotal),
+			sideUsd(wantsSide(r.direction, "in"), r.Totals.UsdIn, r.Totals.TransfersIn),
+			sideUsd(wantsSide(r.direction, "out"), r.Totals.UsdOut, r.Totals.TransfersOut))
 	}
 	if r.BelowCutoff.Usd == 0 && r.BelowCutoff.Transfers > 0 {
 		fmt.Fprintf(&b, "below the cutoff: unpriced ($0 priced) across %d transfers.\n", r.BelowCutoff.Transfers)
@@ -326,10 +338,45 @@ func (r result) markdown() string {
 			c.TransfersIn, c.TransfersOut, c.UnpricedTransfersIn, c.UnpricedTransfersOut, c.TokenCount,
 			c.FirstSeen, c.LastSeen)
 	}
-	if r.PickRule != "" {
+	// The pick rule explains how a row's label was chosen or why none was (only
+	// never-pick types), so it is shown only when a returned row carries label rows;
+	// the JSON answer keeps pick_rule on every call.
+	if r.PickRule != "" && anyLabeled(r.Counterparties) {
 		fmt.Fprintf(&b, "\n%s\n", r.PickRule)
 	}
 	return b.String()
+}
+
+// wantsSide reports whether a call of this direction reads the side ("in" or
+// "out"); an empty direction is the default, both.
+func wantsSide(direction, side string) bool {
+	return direction == "" || direction == "both" || direction == side
+}
+
+// sideUsd renders one side of the Total flow line: "not requested" when the call's
+// direction left it out, "none" when it had no transfer, "unpriced" when it had
+// transfers and no priced one, otherwise its dollar sum.
+func sideUsd(requested bool, p *float64, transfers int64) string {
+	switch {
+	case !requested:
+		return "not requested"
+	case transfers == 0:
+		return "none"
+	case p == nil:
+		return "unpriced"
+	}
+	return "$" + usd(*p)
+}
+
+// anyLabeled reports whether a returned counterparty carries label rows: a picked
+// label, or only never-pick types (unlabeled), which the pick rule names.
+func anyLabeled(rows []cpRow) bool {
+	for _, c := range rows {
+		if c.LabelStatus == statusLabeled || c.LabelStatus == statusUnlabeled {
+			return true
+		}
+	}
+	return false
 }
 
 // attachLabels picks a primary label type for each returned counterparty, records
@@ -441,6 +488,9 @@ type typeResult struct {
 	Hint               string            `json:"hint,omitempty"`
 	Cost               chainexec.CostOut `json:"cost"`
 	TimingMS           int64             `json:"timing_ms"`
+	// direction and summaryOnly: as on result.
+	direction   string
+	summaryOnly bool
 }
 
 // shapeLabelType totals the returned counterparties' USD by their primary label
@@ -448,8 +498,9 @@ type typeResult struct {
 // and divides by the grand total so the shares sum to 100%.
 func (t Tool) shapeLabelType(req request, doc map[string]any, byAddr map[string][]labelRow) typeResult {
 	res := typeResult{
-		Chain:   req.chain,
-		GroupBy: "label_type",
+		Chain:     req.chain,
+		GroupBy:   "label_type",
+		direction: req.direction,
 		Window: windowOut{
 			AfterTime:  sqlTimePlain(req.wStart),
 			BeforeTime: sqlTimePlain(req.wEnd),
@@ -587,7 +638,18 @@ func (r typeResult) markdown() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Counterparties by label type — %s\n\n", r.Chain)
 	fmt.Fprintf(&b, "Window %s → %s UTC. Addresses: %d requested, %d used.\n", r.Window.AfterTime, r.Window.BeforeTime, r.AddressesRequested, r.AddressesUsed)
-	fmt.Fprintf(&b, "Share base (total flow in + out): $%s (in $%s, out $%s).\n", usd(r.ShareBaseUsd), usd(r.ShareBaseUsdIn), usd(r.ShareBaseUsdOut))
+	in, out := "$"+usd(r.ShareBaseUsdIn), "$"+usd(r.ShareBaseUsdOut)
+	if !wantsSide(r.direction, "in") {
+		in = "not requested"
+	}
+	if !wantsSide(r.direction, "out") {
+		out = "not requested"
+	}
+	if r.summaryOnly {
+		b.WriteString("Share base (total flow in + out): not measured.\n")
+	} else {
+		fmt.Fprintf(&b, "Share base (total flow in + out): $%s (in %s, out %s).\n", usd(r.ShareBaseUsd), in, out)
+	}
 	if r.SelfTransfers > 0 {
 		fmt.Fprintf(&b, "Self-transfers (intra-set, excluded): %d.\n", r.SelfTransfers)
 	}
