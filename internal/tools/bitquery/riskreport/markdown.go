@@ -217,6 +217,8 @@ func markdownReport(rep *reportOut) string {
 		fmt.Fprintf(&b, "- none: the score is the direct floor (see above); no scored-flow shares apply\n")
 	case sc.OwnListing != nil && *sc.OwnListing > 0:
 		fmt.Fprintf(&b, "- none: the score is the address's own listing (see above); no scored-flow shares apply\n")
+	case p.NoTransfersInWindow:
+		fmt.Fprintf(&b, "- none: the address has no transfers in the window, so no flow was scored\n")
 	case emptyScored:
 		fmt.Fprintf(&b, "- none: %s\n", emptyFlowReason(rep))
 	default:
@@ -226,9 +228,13 @@ func markdownReport(rep *reportOut) string {
 
 	a := rep.Summary.Asset
 	fmt.Fprintf(&b, "## Exposure\n\n")
-	fmt.Fprintf(&b, "Asset %s: received %s, sent %s, balance %s. USD basis: %s.\n",
-		a.Symbol, rep.Summary.Received, rep.Summary.Sent, rep.Summary.Balance, p.USDConversion)
+	if !p.NoTransfersInWindow {
+		fmt.Fprintf(&b, "Asset %s: received %s, sent %s, balance %s. USD basis: %s.\n",
+			a.Symbol, rep.Summary.Received, rep.Summary.Sent, rep.Summary.Balance, p.USDConversion)
+	}
 	switch {
+	case p.NoTransfersInWindow:
+		fmt.Fprintf(&b, "%s\n", sentence(rep.Exposure))
 	case emptyScored:
 		// Nothing was scored: one line only. The "no labelled exposure in the
 		// scored flow" text would contradict it, and an "unattributed 0, 0" line
@@ -244,7 +250,7 @@ func markdownReport(rep *reportOut) string {
 		fmt.Fprintf(&b, "Attributed %.2f%% of analysed flow to %d labelled connection(s).\n",
 			rep.Summary.AttributedPct, len(rep.Connections))
 	}
-	if !emptyScored {
+	if !emptyScored && !p.NoTransfersInWindow {
 		if u := unattributedLine(rep, a.Symbol); u != "" {
 			fmt.Fprintf(&b, "%s\n", u)
 		}

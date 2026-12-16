@@ -320,7 +320,8 @@ func TestEthereumExplicitAssetIsUnaffected(t *testing.T) {
 	}
 }
 
-// An address with nothing in the window is refused before any price is read.
+// An address with nothing in the window gets a report that says so, and no price
+// or counterparty is read (it was refused until BIT-16383).
 func TestEthereumDefaultAssetNoTransfers(t *testing.T) {
 	for _, assets := range [][]map[string]any{
 		nil,
@@ -328,9 +329,17 @@ func TestEthereumDefaultAssetNoTransfers(t *testing.T) {
 	} {
 		eth := &fakeEthChain{prices: map[string]string{ethNativeKey: "2500"}, assets: assets}
 		tool := newEthPickTool(t, eth)
-		_, err := tool.Invoke(context.Background(), eth, mustParams(t, tool, map[string]any{"chain": "ethereum", "address": ethTarget}), "")
-		if err == nil || !strings.Contains(err.Error(), "no transfers in the window") {
-			t.Errorf("err = %v, want no transfers in the window", err)
+		res, err := tool.Invoke(context.Background(), eth, mustParams(t, tool, map[string]any{"chain": "ethereum", "address": ethTarget}), "")
+		if err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		out := decode(t, res)
+		if out["params"].(map[string]any)["no_transfers_in_window"] != true {
+			t.Errorf("params %v", out["params"])
+		}
+		// The default view all runs the direct view here, and the report says so.
+		if noteWith(notesOf(out), "multi-hop tracing is not available on ethereum") == "" {
+			t.Errorf("notes %q", notesOf(out))
 		}
 		if got, want := ethSequence(eth.statements), []string{"assets"}; !slices.Equal(got, want) {
 			t.Errorf("statements = %q, want %q", got, want)

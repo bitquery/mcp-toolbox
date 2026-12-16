@@ -237,19 +237,31 @@ func TestRequestedAssetKeepsTheListOrder(t *testing.T) {
 	}
 }
 
-// An address that truly has no transfers of the asset is still told so.
+// An address that truly has no transfers of the asset is still told so: in a
+// report that names the asset (an error until BIT-16383).
 func TestRequestedAssetWithoutTransfers(t *testing.T) {
-	_, _, _, err := runTronAssets(t, manyTronAssets(t, 250), synth(t, "Req", 9))
-	if err == nil || !strings.Contains(err.Error(), "no transfers of asset") {
-		t.Errorf("err = %v", err)
+	req := synth(t, "Req", 9)
+	check := func(name string, out map[string]any, err error, balance any) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: Invoke: %v", name, err)
+		}
+		p := out["params"].(map[string]any)
+		if p["no_transfers_in_window"] != true || !strings.Contains(noteWith(notesOf(out), "no transfers of"), req) {
+			t.Errorf("%s: params %v", name, p)
+		}
+		if s := out["summary"].(map[string]any); s["balance"] != balance || s["asset"].(map[string]any)["asset"] != req {
+			t.Errorf("%s: summary balance %v, asset %v", name, s["balance"], s["asset"])
+		}
 	}
+	out, _, _, err := runTronAssets(t, manyTronAssets(t, 250), req)
+	check("never moved", out, err, "0")
 	// Transfers only outside the window: the row is there for the balance.
 	r := usdtAssetRow("0", "0", 0, 0)
-	r["Contract"] = synth(t, "Req", 9)
-	_, _, _, err = runTronAssets(t, append(manyTronAssets(t, 250), r), synth(t, "Req", 9))
-	if err == nil || !strings.Contains(err.Error(), "no transfers of asset") {
-		t.Errorf("out of the window: err = %v", err)
-	}
+	r["Contract"] = req
+	r["Received_All"] = "5000000"
+	out, _, _, err = runTronAssets(t, append(manyTronAssets(t, 250), r), req)
+	check("out of the window", out, err, "5.000000")
 }
 
 // With no asset asked for, the statements are what they were; and a value that

@@ -54,6 +54,9 @@ const summaryAssetsCap = 20
 const (
 	noExposure        = "no exposure found in our labels"
 	noExposureFlagged = "no labelled exposure in the scored flow — see flags"
+	// noTransfersExposure: the window holds no transfer of the report asset, so
+	// there was nothing to attribute (see noTransfers).
+	noTransfersExposure = "no transfers in the window, so no flow was assessed"
 )
 
 type assetOut struct {
@@ -229,8 +232,12 @@ type paramsOut struct {
 	FlagsStatus    map[string]string `json:"flags_status"`
 	UnmappedTypes  []string          `json:"unmapped_label_types"`
 	Complete       bool              `json:"complete"`
-	Cuts           []cutOut          `json:"cuts"`
-	Notes          []string          `json:"notes"`
+	// NoTransfersInWindow: the window held no transfer of the report asset (of
+	// any asset when none was asked for), so only the address's own labels were
+	// read; see noTransfers.
+	NoTransfersInWindow bool     `json:"no_transfers_in_window,omitempty"`
+	Cuts                []cutOut `json:"cuts"`
+	Notes               []string `json:"notes"`
 	// The five invariants of view all, each "ok" or what it found.
 	Invariants map[string]string `json:"invariants,omitempty"`
 	// SanctionsLists identifies the published lists the report's addresses were
@@ -663,10 +670,7 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		}
 	}
 	if !ok {
-		if req.assetSet {
-			return nil, fmt.Errorf("the address has no transfers of asset %s in the window", req.asset.Key)
-		}
-		return nil, fmt.Errorf("the address has no transfers in the window")
+		return t.noTransfers(ctx, ex, req, rep, assets, row)
 	}
 	// The report asset's USD price: the configured constant if there is one
 	// (USDT = 1), else one read from the chain's price store under the pin, the
@@ -1362,6 +1366,135 @@ func (t Tool) direct(ctx context.Context, ex *executor, req request) (*reportOut
 		View:           rep.Params.View,
 		MaxHopsReached: rep.Params.MaxHopsReached,
 		FlagsStatus:    rep.Params.FlagsStatus,
+	}
+	return rep, nil
+}
+
+// noTransfers finishes the report on an address with no transfer of the report
+// asset in the window (of any asset, when none was asked for). There is no flow to
+// score and no counterparty to read, but the address's own labels, and a sanctions
+// list that names it, are still read: an empty window must not make a listed
+// address read clean. Until BIT-16383 this was an error, which a client could not
+// tell from a failed call. The flow flags read "not_evaluated": nothing was there
+// to evaluate, which is not the same as evaluated and clean.
+func (t Tool) noTransfers(ctx context.Context, ex *executor, req request, rep *reportOut, assets assetsResult, row assetRow) (*reportOut, error) {
+	m := t.m
+	labels, err := ex.labelRows(ctx, req.chain, []string{req.address})
+	if err != nil {
+		return nil, err
+	}
+	own := m.classify(req.chain, m.lists.withRow(req.chain, req.address, labels[req.address]))
+
+	rep.Summary = summaryOut{
+		Chain:            req.chain,
+		Address:          req.address,
+		FirstActivityAny: minNonEmpty(assets.rows, func(a assetRow) string { return a.firstAll }),
+		LastActivityAny:  maxNonEmpty(assets.rows, func(a assetRow) string { return a.lastAll }),
+		CoverageTier:     m.coverage[req.chain],
+		AssetsTruncated:  assets.truncated,
+		Assets:           []assetOut{},
+		// Nothing moved in the window, whatever the asset; with no asset asked for
+		// there is no report asset, so no balance either.
+		Received: "0",
+		Sent:     "0",
+		Asset:    assetOut{Received: "0", Sent: "0"},
+	}
+	if rep.Summary.CoverageTier == "" {
+		rep.Summary.CoverageTier = "unknown"
+	}
+	what := "transfers"
+	if req.assetSet {
+		// The asset as the assets read knows it when the address ever moved it, else
+		// as the caller named it; none of it moved in the window.
+		a := req.asset
+		if row.recvAll != nil {
+			a = row.asset
+		}
+		rep.Summary.Asset = assetOut{Asset: a.Key, Symbol: a.Symbol, Contract: a.Contract, Decimals: a.Decimals, Received: "0", Sent: "0"}
+		// The assets read always carries the asked asset when the address ever
+		// moved it, so no row means it never did, a cut asset list or not.
+		rep.Summary.Balance = "0"
+		if row.recvAll != nil {
+			rep.Summary.Balance = formatUnits(new(big.Int).Sub(row.recvAll, row.sentAll), a.Decimals)
+		}
+		name := a.Key
+		if a.Symbol != "" && a.Symbol != a.Key {
+			name = a.Symbol + " (" + a.Key + ")"
+		}
+		what = "transfers of " + name
+	}
+	rep.Summary.AssetsTotal = len(assets.rows)
+	for i := range assets.rows {
+		if i >= summaryAssetsCap {
+			break
+		}
+		rep.Summary.Assets = append(rep.Summary.Assets, assets.rows[i].out())
+	}
+	rep.Summary.AssetsOmitted = rep.Summary.AssetsTotal - len(rep.Summary.Assets)
+	rep.Summary.Labels.Tags = []string{}
+	if at, ok := m.attribute(own, req.weights, received); ok {
+		rep.Summary.Labels.Owner = displayEntity(at, req.address)
+		rep.Summary.Labels.OwnerType = at.Label.Type
+		rep.Summary.Labels.OtherTypes = at.OtherTypes
+	}
+	self, ownListing := m.selfFlag(req.chain, req.address, own, req.weights)
+	if self != nil {
+		rep.Flags = append(rep.Flags, *self)
+	}
+	for _, r := range append(slices.Clone(own.Attributes), own.Evidence...) {
+		tag := r.LabelType + ":" + r.Value
+		if !slices.Contains(rep.Summary.Labels.Tags, tag) {
+			rep.Summary.Labels.Tags = append(rep.Summary.Labels.Tags, tag)
+		}
+	}
+
+	rep.Score = scoreOut{Formula: formulaText, WeightsUsed: req.weights.used(), TopDrivers: []driver{}}
+	if ownListing != nil {
+		v := round(*ownListing, 2)
+		rep.Score.OwnListing, rep.Score.Formula = &v, formulaListed
+		rep.Score.Value = round(*ownListing, 1)
+	}
+	rep.Exposure = noTransfersExposure
+
+	p := &rep.Params
+	p.NoTransfersInWindow = true
+	// No flow was assessed: complete true beside a score of 0 would read as a
+	// clean address. No hop was walked either.
+	p.Complete = false
+	p.MaxHopsReached = 0
+	p.USDConversion = "none: no transfers in the window"
+	note := fmt.Sprintf("the address has no %s in the window, so no counterparty was read and no flow was scored; only its own labels were checked", what)
+	if last := rep.Summary.LastActivityAny; last != "" {
+		note += fmt.Sprintf("; its last transfer of any asset on record is at %s", last)
+	}
+	note += ". Widen the window (after_time / before_time)"
+	if req.assetSet {
+		note += ", or leave asset empty to read every asset"
+	}
+	p.Notes = append([]string{note}, p.Notes...)
+	for _, typ := range []string{"poisoning", "pass_through", "risky_dust", "other_asset_direct_risk"} {
+		p.FlagsStatus[typ] = "not_evaluated"
+	}
+	p.FlagsStatus["direct_sanctions"] = "not_found"
+	if self != nil {
+		p.FlagsStatus["direct_sanctions"] = "found"
+	}
+	p.FlagsStatus["frozen"] = "not_evaluated"
+	if req.viewCoerced {
+		// As the report with transfers says it (bitcoin and ethereum).
+		p.Notes = append(p.Notes, fmt.Sprintf("multi-hop tracing is not available on %s yet; this is the direct view", req.chain))
+	}
+	p.Notes = append(p.Notes, "frozen is not evaluated: the stablecoin freeze table is not connected yet")
+	p.UnmappedTypes = append(p.UnmappedTypes, own.Unmapped...)
+	sort.Strings(p.UnmappedTypes)
+
+	rep.AtAGlance = reportHead{
+		Score:          rep.Score.Value,
+		DataAsOf:       p.DataAsOf,
+		Complete:       p.Complete,
+		View:           p.View,
+		MaxHopsReached: p.MaxHopsReached,
+		FlagsStatus:    p.FlagsStatus,
 	}
 	return rep, nil
 }

@@ -103,6 +103,8 @@ func csvStatus(rep *reportOut) string {
 	noFlow := len(rep.Score.TopDrivers) == 0 && rep.Score.DirectFloor == 0
 	switch {
 	case rep.Exposure == "":
+	case p.NoTransfersInWindow:
+		parts = append(parts, rep.Exposure)
 	case noFlow:
 		parts = append(parts, emptyFlowReason(rep))
 	case rep.Exposure == noExposureFlagged:
@@ -184,9 +186,14 @@ func csvReport(rep *reportOut) string {
 	if asset == "" {
 		asset = s.Asset.Asset
 	}
+	if asset == "" {
+		// No report asset: a window with no transfer and no asset asked for
+		// (noTransfers).
+		asset = "any asset"
+	}
 	// The symbol names the columns; what identifies a token is its contract.
 	identity := asset
-	if s.Asset.Asset != asset {
+	if s.Asset.Asset != "" && s.Asset.Asset != asset {
 		identity = fmt.Sprintf("%s (%s)", asset, s.Asset.Asset)
 	}
 	in := func(column string) string { return csvText(column + ", " + asset) }
